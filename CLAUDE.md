@@ -58,6 +58,10 @@ contract other projects rely on — do not break it silently.
   caller's environment. A failed send prints a warning and never stops the
   run.
 
+## Do not edit
+
+- `.env`, `.env.local`, `.env.*.local`: local secrets (gitignored). `.env.local` holds the real Pushover token and user key, which override `.env.schema`.
+
 ## Cross-project usage
 
 The `apple-ship` skill (in `~/.claude/skills/`) encodes
