@@ -661,6 +661,23 @@ def test_server_serves_favicon_for_the_install_page(staged):
         server.shutdown()
 
 
+def test_server_never_lets_a_build_be_cached(staged):
+    """Every build is served at the same URL, so the page, manifest and IPA
+    must carry no-store, and a conditional GET must still get the body."""
+    server, port = airship.start_server(staged, airship.ServerState())
+    try:
+        for path in ("/", f"/{airship.MANIFEST_NAME}", f"/{airship.IPA_NAME}"):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}{path}",
+                headers={"If-Modified-Since": "Fri, 01 Jan 2100 00:00:00 GMT"},
+            )
+            with urllib.request.urlopen(req) as resp:
+                assert resp.status == 200, path
+                assert resp.headers.get_all("Cache-Control") == ["no-store"], path
+    finally:
+        server.shutdown()
+
+
 def test_server_marks_download_only_for_remote_full_fetch(staged):
     state = airship.ServerState(self_ips=frozenset({SELF_IP}))
     server, port = airship.start_server(staged, state)
@@ -675,17 +692,10 @@ def test_server_marks_download_only_for_remote_full_fetch(staged):
         # to settle before asserting the negative.
         time.sleep(0.05)
         assert state.ipa_downloaded_at is None
-        # A 304 conditional response sends no body and must not count.
+        # A 404 sends no IPA body and must not count.
         with pytest.raises(urllib.error.HTTPError) as exc:
-            _get(
-                port,
-                "/app.ipa",
-                **{
-                    "X-Forwarded-For": PHONE_IP,
-                    "If-Modified-Since": "Fri, 01 Jan 2038 00:00:00 GMT",
-                },
-            )
-        assert exc.value.code == 304
+            _get(port, "/app.ipa.missing", **{"X-Forwarded-For": PHONE_IP})
+        assert exc.value.code == 404
         time.sleep(0.05)
         assert state.ipa_downloaded_at is None
         # A full 200 fetch from another tailnet device is the phone. The
@@ -861,6 +871,15 @@ def test_signing_warns_on_expired_profile(warnings, monkeypatch):
     )
     _preflight(monkeypatch, profile, frozenset())
     assert any("EXPIRED" in w for w in warnings)
+
+
+def test_signing_warns_when_profile_expires_soon(warnings, monkeypatch):
+    profile = _fixture_profile()
+    profile["ExpirationDate"] = datetime.datetime.now(
+        tz=datetime.timezone.utc
+    ) + datetime.timedelta(days=3)
+    _preflight(monkeypatch, profile, frozenset({KNOWN_IPHONE}))
+    assert any("expires" in w and "EXPIRED" not in w for w in warnings)
 
 
 def test_signing_warns_when_profile_has_no_devices(warnings, monkeypatch):

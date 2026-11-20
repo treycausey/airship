@@ -32,7 +32,7 @@ does not build the app.
   (App Store builds cannot install this way.) Development-signed apps
   additionally need **Developer Mode** enabled on the iPhone.
   airship warns you before you walk to the phone if the embedded
-  provisioning profile is expired, has no provisioned devices, or lists none of
+  provisioning profile is expired or expires within 14 days, has no provisioned devices, or lists none of
   the iPhones/iPads this Mac has paired with. (That last check reads Xcode's
   device registry via `xcrun devicectl` / `xcrun xctrace` when available and is
   skipped otherwise — the phone does not need to be plugged in.)

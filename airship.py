@@ -91,6 +91,7 @@ PREFERRED_PORT = _env_port("AIRSHIP_PREFERRED_PORT", 4190)
 # entirely. See --https-port.
 DEFAULT_HTTPS_PORT = 443
 IDLE_EXIT_GRACE = 45.0  # seconds of quiet after the IPA download before auto-exit
+PROFILE_EXPIRY_WARN = datetime.timedelta(days=14)
 SKIP_DIRS = {"node_modules"}  # pruned (with dotdirs) during no-arg .ipa discovery
 
 # Ownership marker: lets the next run positively identify this run's processes
@@ -282,6 +283,12 @@ def warn_on_signing(ipa_path: Path, profile_member: str) -> None:
         now = datetime.datetime.now(tz=expiry.tzinfo)
         if expiry < now:
             warn(f"Provisioning profile EXPIRED on {expiry:%Y-%m-%d}.")
+        elif expiry - now < PROFILE_EXPIRY_WARN:
+            warn(
+                f"Provisioning profile expires {expiry:%Y-%m-%d} — after that "
+                "the app stops launching. Rebuild with -allowProvisioningUpdates "
+                "to renew it."
+            )
 
     devices = plist.get("ProvisionedDevices")
     if not devices:
@@ -1014,6 +1021,16 @@ def make_handler(
         def send_response(self, code, message=None):
             self._status = code
             super().send_response(code, message)
+            # Every build is served at the same URL, so nothing may be cached:
+            # a cached page or manifest would offer the previous build.
+            self.send_header("Cache-Control", "no-store")
+
+        def send_head(self):
+            # Drop conditional headers so a client holding an old copy gets
+            # the new build (200), never a 304 that keeps the stale one.
+            for h in ("If-Modified-Since", "If-None-Match"):
+                del self.headers[h]
+            return super().send_head()
 
         def do_GET(self):
             with state.lock:
@@ -1037,7 +1054,6 @@ def make_handler(
             self.send_response(200)
             self.send_header("Content-Type", "text/javascript; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
             # Lets a worker registered at `/` accept this script for that scope
             # even though the update fetch may be for a nested path.
             self.send_header("Service-Worker-Allowed", "/")
