@@ -31,7 +31,7 @@ test("nothing happens: the waiter answers timeout after its timeout", async () =
 test("a receipt mid-wait answers opened", async () => {
   const d = await drop(base, await makeIpa("com.test.wait-open", "1"));
   const pending = wait(d.body.build.id, 10);
-  await Bun.sleep(300);
+  await Bun.sleep(100);
   await receipt(base, { bundle: "com.test.wait-open", build: "1", device: "phone-a" });
   const w = await pending;
   expect(w.body.result).toBe("opened");
@@ -42,7 +42,7 @@ test("a newer drop mid-wait answers superseded, and a later receipt does not cha
   const bundle = "com.test.wait-sup";
   const d = await drop(base, await makeIpa(bundle, "1"));
   const pending = wait(d.body.build.id, 10);
-  await Bun.sleep(300);
+  await Bun.sleep(100);
   await drop(base, await makeIpa(bundle, "2"));
   expect((await pending).body.result).toBe("superseded");
   await receipt(base, { bundle, build: "1", device: "phone-a" });

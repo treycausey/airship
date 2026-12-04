@@ -71,8 +71,8 @@ export const startTestShelf = async (
         PUSHOVER_USER: "usr-test",
         PUSHOVER_BASE_URL: opts.push?.url ?? "http://127.0.0.1:9",
         SHELF_PUSH_DELAY_MS: "0",
-        SHELF_PUSH_RETRY_MS: "100",
-        SHELF_PUSH_TIMEOUT_MS: "600",
+        SHELF_PUSH_RETRY_MS: "50",
+        SHELF_PUSH_TIMEOUT_MS: "250",
         ...opts.env,
       });
       return envUsed;

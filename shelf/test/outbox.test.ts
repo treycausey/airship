@@ -44,7 +44,7 @@ test("one push after the commit, carrying the message, the page anchor and colla
   const { push, base } = await setup(["ok"]);
   const d = await drop(base, await makeIpa("com.test.push", "41", { name: "Pushy", version: "2.3.1" }));
   await eventually(async () => (await getBuild(base, d.body.build.id)).push === "sent", 8000, "sent");
-  await Bun.sleep(300);
+  await Bun.sleep(150);
   expect(push.received).toHaveLength(1);
   const msg = push.received[0]!;
   expect(msg.message).toBe("Pushy 2.3.1 (41) is on the shelf");
@@ -58,7 +58,7 @@ test("a 500 is a definite failure: retried once, then sent; never twice after su
   const { push, shelf, base } = await setup(["500", "ok"]);
   const d = await drop(base, await makeIpa("com.test.push500", "1"));
   await eventually(async () => (await getBuild(base, d.body.build.id)).push === "sent", 8000, "sent");
-  await Bun.sleep(400); // longer than SHELF_PUSH_RETRY_MS
+  await Bun.sleep(180); // longer than SHELF_PUSH_RETRY_MS
   expect(push.received).toHaveLength(2);
   expect(outbox(shelf.dataDir, d.body.build.id)).toEqual({ state: "sent", tries: 2 });
 });
@@ -67,7 +67,7 @@ test("two definite failures with SHELF_PUSH_TRIES=2: dead, and the build state i
   const { push, shelf, base } = await setup(["500"]);
   const d = await drop(base, await makeIpa("com.test.pushdead", "1"));
   await eventually(async () => (await getBuild(base, d.body.build.id)).push === "dead", 8000, "dead");
-  await Bun.sleep(300);
+  await Bun.sleep(150);
   expect(push.received).toHaveLength(2);
   const b = await getBuild(base, d.body.build.id);
   expect(b.progress).toBe("ready");
@@ -88,7 +88,7 @@ test("a timeout is unknown and never resent", async () => {
   const { push, base } = await setup(["hang"]);
   const d = await drop(base, await makeIpa("com.test.timeout", "1"));
   await eventually(async () => (await getBuild(base, d.body.build.id)).push === "unknown", 8000, "unknown");
-  await Bun.sleep(600);
+  await Bun.sleep(200);
   expect(push.received).toHaveLength(1);
 });
 
@@ -96,7 +96,7 @@ test("a 502 is unknown and never resent", async () => {
   const { push, base } = await setup(["502", "ok"]);
   const d = await drop(base, await makeIpa("com.test.502", "1"));
   await eventually(async () => (await getBuild(base, d.body.build.id)).push === "unknown", 8000, "unknown");
-  await Bun.sleep(400);
+  await Bun.sleep(180);
   expect(push.received).toHaveLength(1);
 });
 
@@ -120,13 +120,13 @@ test("killed with a row in sending: after the restart it is unknown and not rese
   const again = await restartOn(shelf, push);
   live.shelves.push(again);
   expect(outbox(shelf.dataDir, id)?.state).toBe("unknown");
-  await Bun.sleep(600);
+  await Bun.sleep(200);
   expect(push.received).toHaveLength(1);
   expect((await getBuild(again.url, id)).push).toBe("unknown");
 });
 
 test("build 1's push still pending when build 2 commits: build 1 skipped, build 2 sent", async () => {
-  const { push, base } = await setup(["ok"], { SHELF_PUSH_DELAY_MS: "1500" });
+  const { push, base } = await setup(["ok"], { SHELF_PUSH_DELAY_MS: "400" });
   const one = await drop(base, await makeIpa("com.test.skip", "1"));
   const two = await drop(base, await makeIpa("com.test.skip", "2"));
   await eventually(async () => (await getBuild(base, two.body.build.id)).push === "sent", 10_000, "sent");
