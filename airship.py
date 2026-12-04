@@ -1408,6 +1408,8 @@ def _print_build(build: dict, created: bool) -> None:
     print(f"  {_paint('36', str(build.get('urls', {}).get('page', '')))}")
     state = "superseded" if build.get("superseded") else build.get("progress", "")
     push = build.get("push")
+    if push == "skipped" and build.get("pushReason") == "no keys":
+        push = "off (no keys)"
     print(f"  State: {state}" + (f" · push {push}" if push else ""))
     notes = (build.get("notes") or "").strip()
     if notes:

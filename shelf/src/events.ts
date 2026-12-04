@@ -46,8 +46,42 @@ export class Hub {
     if (buildId != null) this.wake(buildId);
   }
 
+  /** Live download bytes per build, the most seen: a page rendered mid-download starts here,
+   * not from the database's covered bytes, which only grow when a request ends. */
+  private live = new Map<number, number>();
+
   progress(id: number, bytes: number, size: number): void {
-    this.write(`event: progress\ndata: ${JSON.stringify({ id, bytes, size })}\n\n`);
+    const most = Math.max(this.live.get(id) ?? 0, bytes);
+    this.live.set(id, most);
+    this.write(`event: progress\ndata: ${JSON.stringify({ id, bytes: most, size })}\n\n`);
+  }
+
+  liveBytes(id: number): number {
+    return this.live.get(id) ?? 0;
+  }
+
+  /** When IPA bytes for a build last reached the phone, and a timer per build that tells the
+   * page to re-render once the stall window passes with none (the card then reads "stopped"). */
+  private active = new Map<number, number>();
+  private stallTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  private readonly startedAt = Date.now();
+
+  activity(id: number, stallMs: number): void {
+    this.active.set(id, Date.now());
+    const old = this.stallTimers.get(id);
+    if (old) clearTimeout(old);
+    const t = setTimeout(() => {
+      this.stallTimers.delete(id);
+      this.change(id);
+    }, stallMs + 50);
+    t.unref?.();
+    this.stallTimers.set(id, t);
+  }
+
+  /** Last activity for a build; a build with none in this process counts from process start
+   * (the database keeps no per-download time, and a restart drops every open download). */
+  lastActivity(id: number): number {
+    return this.active.get(id) ?? this.startedAt;
   }
 
   /** Resolves when `wake(id)` is called or `ms` passes. */
@@ -72,6 +106,8 @@ export class Hub {
 
   close(): void {
     clearInterval(this.heartbeat);
+    for (const t of this.stallTimers.values()) clearTimeout(t);
+    this.stallTimers.clear();
     for (const c of this.clients) {
       try {
         c.close();

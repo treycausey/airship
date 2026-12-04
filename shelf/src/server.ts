@@ -105,6 +105,7 @@ export const startShelf = (cfg: Config): Shelf => {
   const view = async (b: BuildRow, installed: Map<string, string>) => {
     const inst = installed.get(b.bundle_id);
     const behind = !b.superseded && isBehind(inst, b);
+    const push = outboxRow(db, b.id);
     return {
       id: b.id,
       bundle: b.bundle_id,
@@ -129,7 +130,9 @@ export const startShelf = (cfg: Config): Shelf => {
       installed: inst ?? null,
       behind,
       behindMain: b.superseded ? null : await behindMain(b.repo, b.commit_sha),
-      push: outboxRow(db, b.id)?.state ?? null,
+      push: push?.state ?? null,
+      // Why a push was skipped or died: "no keys" when the shelf has no push keys.
+      pushReason: push?.last_error ?? null,
       urls: {
         page: `${cfg.publicUrl}/#${encodeURIComponent(b.bundle_id)}`,
         install: installUrl(b),
@@ -148,9 +151,14 @@ export const startShelf = (cfg: Config): Shelf => {
       if (b.superseded) continue;
       const inst = installed.get(b.bundle_id);
       const behind = isBehind(inst, b);
+      // A download with no bytes delivered for the stall window reads "stopped" (decided here,
+      // on read: the row stays `downloading`, and the next byte served makes it "installing").
+      const stalled = Date.now() - hub.lastActivity(b.id) > cfg.stallMs;
       const state: CardState =
         b.progress === "downloading"
-          ? "installing"
+          ? stalled
+            ? "stopped"
+            : "installing"
           : behind
             ? "behind"
             : b.progress === "opened"
@@ -170,7 +178,7 @@ export const startShelf = (cfg: Config): Shelf => {
         commit: b.commit_sha,
         hasIcon: b.has_icon === 1,
         state,
-        bytes: b.covered_bytes,
+        bytes: Math.min(b.size, Math.max(b.covered_bytes, hub.liveBytes(b.id))),
         size: b.size,
         older: rows.filter((r) => r.bundle_id === b.bundle_id && r.superseded).length,
         installed: behind ? (inst ?? null) : null,
@@ -360,10 +368,16 @@ export const startShelf = (cfg: Config): Shelf => {
     if (req.method === "HEAD") return new Response(null, { status, headers });
 
     const remote = peerIsRemote(req);
-    if (remote && markDownloading(db, b.id)) hub.change(b.id);
+    const wasStopped = b.progress === "downloading" && Date.now() - hub.lastActivity(b.id) > cfg.stallMs;
+    if (remote) hub.activity(b.id, cfg.stallMs);
+    if (remote && (markDownloading(db, b.id) || wasStopped)) hub.change(b.id);
     const base = b.covered_bytes;
     const reader = file.slice(start, end + 1).stream().getReader();
+    // airship#11: a chunk counts as sent only when the next pull arrives, which means the
+    // writer took it (highWaterMark 0: nothing is queued ahead of the socket). A chunk still
+    // queued at cancel is not counted.
     let sent = 0;
+    let handed = 0;
     let recorded = false;
     let lastProgress = 0;
     const record = () => {
@@ -374,26 +388,36 @@ export const startShelf = (cfg: Config): Shelf => {
       hub.progress(b.id, r.covered, r.size);
       if (r.downloaded) hub.change(b.id);
     };
-    const body = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        const { done, value } = await reader.read();
-        if (done) {
+    const body = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          if (handed > 0) {
+            sent += handed;
+            handed = 0;
+            if (remote) {
+              hub.activity(b.id, cfg.stallMs);
+              if (sent - lastProgress >= 256 * 1024) {
+                lastProgress = sent;
+                hub.progress(b.id, Math.min(size, base + sent), size);
+              }
+            }
+          }
+          const { done, value } = await reader.read();
+          if (done) {
+            record();
+            controller.close();
+            return;
+          }
+          handed = value.byteLength;
+          controller.enqueue(value);
+        },
+        cancel() {
           record();
-          controller.close();
-          return;
-        }
-        sent += value.byteLength;
-        controller.enqueue(value);
-        if (remote && sent - lastProgress >= 256 * 1024) {
-          lastProgress = sent;
-          hub.progress(b.id, Math.min(size, base + sent), size);
-        }
+          void reader.cancel();
+        },
       },
-      cancel() {
-        record();
-        void reader.cancel();
-      },
-    });
+      { highWaterMark: 0 },
+    );
     return new Response(body, { status, headers });
   };
 

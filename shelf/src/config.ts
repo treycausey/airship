@@ -22,6 +22,8 @@ export type Config = {
   /** A pending push waits this long before its first send, so a quick second drop skips it. */
   pushDelayMs: number;
   pushRetryMs: number;
+  /** A download with no IPA bytes delivered for this long renders as stopped, with Install back. */
+  stallMs: number;
   /** Skip the tailscale CLI (tests). */
   noTailscale: boolean;
   /** Largest IPA a drop accepts; a bigger upload gets 413 before its body is read. */
@@ -104,6 +106,7 @@ export const loadConfig = async (): Promise<Config> => {
     pushTimeoutMs: intEnv("SHELF_PUSH_TIMEOUT_MS", 15_000, 100, 60_000),
     pushDelayMs: intEnv("SHELF_PUSH_DELAY_MS", 3_000, 0, 600_000),
     pushRetryMs: intEnv("SHELF_PUSH_RETRY_MS", 30_000, 0, 3_600_000),
+    stallMs: intEnv("SHELF_STALL_MS", 30_000, 100, 3_600_000),
     noTailscale,
     maxIpaBytes: intEnv("SHELF_MAX_IPA_BYTES", MAX_IPA_BYTES, 1024, MAX_IPA_BYTES),
   };

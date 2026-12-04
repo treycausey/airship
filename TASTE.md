@@ -6,8 +6,9 @@ airship grows from a one-shot installer into a **shelf**: one page on Trey's pho
 
 **Chosen: Layered paper cut, recoloured onto deep greens.** Each app is a cut plane: the current build sits on top with a soft shadow, and the builds it replaced sit beneath it, offset by a few pixels. The stack *is* the history. Planes rise or settle slowly when their state changes. It reads as a calm tool, it gives depth without 3D, and it maps one-to-one onto the data (newest on top).
 
-- The card's top plane is `#24453f` and its edge `#2f5a50`, not the other way round: sage text on `#2f5a50` is 3.2:1 and fails WCAG AA, while on `#24453f` it passes. The planes beneath use darker `#1f3d37` / `#1a3530`, offset 6 and 12 px.
-- Page `#16302b`, planes `#24453f` / `#2f5a50`, sage `#8fae9a` for secondary text, ink `#e6efe9`, and one signal colour `#f2b84b` used only for "new, not opened yet" and "behind". The colours come from the paper-cut candidate's greens, with no cream stock.
+- The card's top plane is `#24453f` and its edge `#2f5a50`, not the other way round: the edge is too light for small sage text. The planes beneath use darker `#1f3d37` / `#1a3530`, offset 6 and 12 px.
+- Page `#16302b`, planes `#24453f` / `#2f5a50`, sage `#9ab8a4` for secondary text, ink `#e6efe9`, and one signal colour `#f2b84b` used only for "new, not opened yet" and "behind". The colours come from the paper-cut candidate's greens, with no cream stock.
+- Contrast, measured (WCAG 2): the first sage, `#8fae9a`, was 4.35:1 on the card plane and failed AA for its 13 px text; the brief had claimed it passed. Sage `#9ab8a4` measures 4.89:1 on the plane `#24453f`, 5.48:1 on `#1f3d37`, 6.12:1 on `#1a3530` and 6.55:1 on the page; on the edge `#2f5a50` it is 3.62:1, so it appears there only as large text (the placeholder icon letter). `shelf/test/contrast.test.ts` checks every text/background pair the page's CSS uses: 4.5:1 for text, 3:1 for large text and UI parts.
 - Rejected: **TestFlight clone** (white list, blue pills): it would look borrowed, and the job here is different (agents drop builds, the app answers back). **Swiss grit / Riso / Sodium**: used by the last three projects. **Lit night room (3D)**: a phone page Trey opens for five seconds at a time needs to be instant, not a scene.
 
 ## References
@@ -30,7 +31,10 @@ airship grows from a one-shot installer into a **shelf**: one page on Trey's pho
 - The real app icon, extracted from the IPA, masked to the iOS squircle, at 2× and 3×.
 - Version and build number in tabular figures (`1.4.2 (117)`), using an en dash in ranges and `×`, `…` and curly quotes in notes.
 - Nested radii are concentric; borders are one device pixel, tinted green, not grey.
-- State words match the system: Install, Installing… with byte progress, Installed, Opened, Behind.
+- State words match the system: Install, Installing… with byte progress, Download stopped at N% (with Install back), Installed, Opened, Behind.
+- Every card's top plane is the same width; the planes beneath shift down-right and never narrow it.
+- Tappable secondary text says so: "N more" has a chevron that turns when open, "Install again" a trailing arrow and an underline on hover or focus.
+- One summary line under the header counts what is behind ("2 apps on your phone are behind · 1 behind main") and links to the first such card; each card's Install is the one tap (itms-services allows one app per link, so there is no update-all).
 - Relative times ("12 min ago") show the exact local time on long-press/hover.
 
 ## UX patterns

@@ -63,7 +63,9 @@ export const startOutbox = (
   if (recovered > 0) console.warn(`shelf: ${recovered} push(es) were mid-send at the last stop; marked unknown, not resent`);
   let push: Notifier | null = notifier;
   let pushError: string | null = null;
-  if (!push) {
+  // No keys at all is a setting, not a fault: such pushes settle `skipped` (reason "no keys").
+  const pushOff = !notifier && !cfg.pushoverToken && !cfg.pushoverUser;
+  if (!push && !pushOff) {
     try {
       push = createNotifier({
         token: cfg.pushoverToken,
@@ -98,7 +100,9 @@ export const startOutbox = (
         continue;
       }
       let outcome: PushOutcome;
-      if (!push) {
+      if (pushOff) {
+        outcome = { kind: "off" };
+      } else if (!push) {
         outcome = { kind: "fatal", error: `push is not configured: ${pushError}` };
       } else {
         try {
@@ -109,7 +113,7 @@ export const startOutbox = (
         }
       }
       const state = settlePush(db, claim.build.id, claim.tries, outcome, cfg.pushTries, cfg.pushRetryMs);
-      if (outcome.kind !== "sent") {
+      if (outcome.kind !== "sent" && outcome.kind !== "off") {
         console.warn(`shelf: push for build ${claim.build.id} ${state}: ${outcome.error}`);
       }
       onSettled(claim.build.id);

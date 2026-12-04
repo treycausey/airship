@@ -238,12 +238,13 @@ Settings (environment, all optional):
 | `SHELF_PUBLIC_URL` | from `tailscale status` | Override the public URL |
 | `SHELF_SELF_IPS` | from `tailscale ip` | This Mac's tailnet IPs; its own fetches never count as downloads |
 | `SHELF_NO_TAILSCALE` | unset | Skip the tailscale lookups (tests) |
-| `PUSHOVER_TOKEN`, `PUSHOVER_USER` | from the vault | Push keys; with neither, pushes are skipped |
+| `PUSHOVER_TOKEN`, `PUSHOVER_USER` | from the vault | Push keys; with neither, each push is settled `skipped` with reason `no keys`, and `airship drop` prints `push off (no keys)` |
 | `PUSHOVER_BASE_URL` | Pushover | A Pushover-compatible server such as Squillo. Set it in `shelf/.env.local` (not a secret) when the token belongs to Squillo: without it the shelf sends to api.pushover.net, which answers 400 for a Squillo token and the push ends `dead` |
 | `SHELF_PUSH_TRIES` | `2` | Sends per build after definite failures |
 | `SHELF_PUSH_TIMEOUT_MS` | `15000` | One send's timeout |
 | `SHELF_PUSH_DELAY_MS` | `3000` | Wait before the first send |
 | `SHELF_PUSH_RETRY_MS` | `30000` | Wait between sends |
+| `SHELF_STALL_MS` | `30000` | A download with no IPA bytes delivered for this long shows "Download stopped at N%" with the Install button back (decided on read; nothing is stored) |
 | `SHELF_MAX_IPA_BYTES` | `1073741824` (1 GiB, also the maximum) | Largest IPA a drop accepts; larger gets 413 |
 
 Uploads are streamed: the shelf writes the IPA to `incoming/` as it arrives and

@@ -84,6 +84,17 @@ test("a connection refused before sending is definite and retried", async () => 
   expect(outbox(shelf.dataDir, d.body.build.id)?.tries).toBe(2);
 });
 
+test("no push keys at all: skipped with reason `no keys`, never dead", async () => {
+  const shelf = await startTestShelf({ env: { PUSHOVER_TOKEN: "", PUSHOVER_USER: "" } });
+  live.shelves.push(shelf);
+  live.dirs.push(shelf.dataDir);
+  const d = await drop(shelf.url, await makeIpa("com.test.nokeys", "1"));
+  await eventually(async () => (await getBuild(shelf.url, d.body.build.id)).push === "skipped", 8000, "skipped");
+  const b = await getBuild(shelf.url, d.body.build.id);
+  expect(b.pushReason).toBe("no keys");
+  expect(b.progress).toBe("ready");
+});
+
 test("a timeout is unknown and never resent", async () => {
   const { push, base } = await setup(["hang"]);
   const d = await drop(base, await makeIpa("com.test.timeout", "1"));

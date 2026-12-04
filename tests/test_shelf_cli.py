@@ -150,6 +150,25 @@ def test_drop_stores_then_same_ipa_is_the_same_build(shelf, tmp_path):
 
 
 @needs_shelf
+def test_drop_without_push_keys_says_push_off_not_dead(shelf, tmp_path):
+    # This shelf has no PUSHOVER_TOKEN or PUSHOVER_USER: a setting, not a fault.
+    ipa = make_ipa(tmp_path, "com.cli.nokeys", "1")
+    code, build = drop_json(shelf.url, str(ipa))
+    assert code == airship.EXIT_OK
+    deadline = time.monotonic() + 15
+    while build.get("push") in ("pending", "sending") and time.monotonic() < deadline:
+        time.sleep(0.2)
+        with _NO_PROXY_OPENER.open(f"{shelf.url}/api/builds/{build['id']}", timeout=5) as r:
+            build = json.load(r)["build"]
+    assert build["push"] == "skipped"
+    assert build["pushReason"] == "no keys"
+    again = drop(shelf.url, str(ipa))
+    assert again.returncode == airship.EXIT_OK
+    assert "push off (no keys)" in again.stdout
+    assert "push dead" not in again.stdout
+
+
+@needs_shelf
 def test_drop_refused_exits_6(shelf, tmp_path):
     drop(shelf.url, str(make_ipa(tmp_path, "com.cli.refuse", "4", salt="one")))
     clash = drop(shelf.url, str(make_ipa(tmp_path, "com.cli.refuse", "4", salt="two")))

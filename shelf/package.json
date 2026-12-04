@@ -14,6 +14,7 @@
   },
   "devDependencies": {
     "@types/bun": "latest",
+    "happy-dom": "15.11.7",
     "typescript": "^7.0.2"
   }
 }

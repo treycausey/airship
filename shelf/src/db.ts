@@ -424,8 +424,12 @@ export const claimPush = (db: Database, nowMs = Date.now()): Claim =>
     })
     .immediate();
 
+/** `last_error` of a push settled `skipped` because the shelf has no push keys. */
+export const PUSH_OFF_REASON = "no keys";
+
 export type PushOutcome =
   | { kind: "sent" }
+  | { kind: "off" }
   | { kind: "definite"; error: string }
   | { kind: "ambiguous"; error: string }
   | { kind: "fatal"; error: string };
@@ -433,7 +437,8 @@ export type PushOutcome =
 /**
  * R4: record what happened to a send. Sent is final. A definite failure is retried after
  * `retryMs` until `maxTries`, then `dead`. A timeout, lost reply or 502/504 is `unknown` and
- * never retried. A configuration error (no credentials) is `dead` at once.
+ * never retried. With no push keys at all nothing was sent and nothing is wrong: `skipped`,
+ * with `last_error` = PUSH_OFF_REASON. Any other configuration error is `dead` at once.
  */
 export const settlePush = (
   db: Database,
@@ -448,7 +453,9 @@ export const settlePush = (
       const state: PushState =
         outcome.kind === "sent"
           ? "sent"
-          : outcome.kind === "definite"
+          : outcome.kind === "off"
+            ? "skipped"
+            : outcome.kind === "definite"
             ? tries < maxTries
               ? "pending"
               : "dead"
@@ -461,7 +468,7 @@ export const settlePush = (
       ).run(
         state,
         Date.now() + (state === "pending" ? retryMs : 0),
-        outcome.kind === "sent" ? null : outcome.error.slice(0, 500),
+        outcome.kind === "sent" ? null : outcome.kind === "off" ? PUSH_OFF_REASON : outcome.error.slice(0, 500),
         now(),
         buildId,
       );
