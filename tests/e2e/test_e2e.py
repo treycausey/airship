@@ -166,3 +166,42 @@ def test_pushover_never_reaches_the_real_network_even_with_a_real_looking_env_lo
     )
     assert "Push notification failed" in inst.stdout()
     inst.stop()
+
+
+def test_legacy_install_works_when_kit_cannot_be_fetched(
+    airship_factory, fixture_ipa, airship_copy_with_dummy_env, fake_bin, tmp_path
+):
+    """Cold uv cache, no GitHub SSH: the push child's `uv run --with <kit>` fails.
+    The legacy install must not depend on kit: airship starts (its script header
+    has no git dependency, and the suite runs uv with UV_OFFLINE=1), serves the
+    IPA, and the failed push is only a warning."""
+    import os
+    import shutil
+
+    from conftest import E2E_DIR
+
+    real_uv = shutil.which("uv")
+    assert real_uv, "uv must be on PATH to run the e2e suite"
+    bin_dir = tmp_path / "cold-bin"
+    bin_dir.mkdir()
+    for name, src in {"uv": "fake_uv_no_kit.py", "varlock": "fake_varlock_exec.py"}.items():
+        shutil.copy(E2E_DIR / src, bin_dir / name)
+        (bin_dir / name).chmod(0o755)
+    path = os.pathsep.join([str(bin_dir), str(fake_bin), os.environ.get("PATH", "")])
+    inst = airship_factory(
+        fixture_ipa,
+        airship_path=airship_copy_with_dummy_env,
+        extra_env={"PATH": path, "AIRSHIP_TEST_REAL_UV": real_uv},
+    )
+    inst.wait_ready()
+    resp = inst.client.get(f"{inst.base_url}/app.ipa")
+    assert resp.status_code == 200
+    assert resp.content == fixture_ipa.read_bytes()
+
+    uv_calls = [c for c in inst.forbidden_calls() if c["bin"] == "uv"]
+    assert len(uv_calls) == 1, inst.forbidden_calls()
+    assert any("treycausey-kit" in a for a in uv_calls[0]["argv"])
+    out = inst.stdout()
+    assert "Push notification failed" in out
+    assert "Could not resolve hostname github.com" in out
+    assert inst.stop() == 0

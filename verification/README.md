@@ -20,11 +20,17 @@ lossy network.
   lost drop request. `broken_push_before_commit` runs with 1, so its trace can show a push for a build that never
   commits.
 - The design runs with `MaxPushTries = 1`: a retry after a definite push failure sends nothing, so it changes no
-  rule. `broken_push_retry_on_timeout` runs with 2.
+  rule. `check.sh` also runs the design a second time with `MaxPushTries = 2` (the shelf's default
+  `SHELF_PUSH_TRIES`) to show the retry path keeps every rule. `broken_push_retry_on_timeout` runs with 2.
 - The phone fetches only current builds. Progress is the same function for every build, so fetching a superseded
   build adds states, not behaviour.
-- The outbox row has three states (none, pending, settled). Sent, unknown and dead are all "settled"; `pushes`
-  records how many pushes the provider accepted, which is what R4 checks.
+- The outbox row has four states (none, pending, sending, settled). Sent, unknown, dead and skipped are all
+  "settled"; `pushes` records how many pushes the provider accepted, which is what R4 checks. `PushBegin` claims a
+  pending row for a current build (pending → sending); `PushSkip` settles a pending row whose build was superseded
+  without sending. `PushOk`, `PushFail` and `PushTimeout` start from sending.
+- `ShelfCrash` models the shelf dying while a row is `sending`: the push may or may not have reached the provider,
+  and at restart the row is settled (`unknown` in the code) and never sent again. `crashed` allows one crash per
+  run. `broken_resend_after_crash` puts the row back to pending instead, and the restarted shelf sends a second push.
 - History flags (`regressed`, `dupChanged`, `wrongAnswer`) record a broken step when it happens, so the invariants
   can name it.
 
@@ -75,8 +81,14 @@ Each `broken_*.cfg` sets one `Broken*` constant to TRUE and names the one rule i
 | `broken_app_forgets_pending` | relaunch drops the other pending receipts | `EveryOpenReceipted` |
 | `broken_installed_last_arrival` | installed = the receipt that arrived last (R7 as the plan words it) | `InstalledIsNewestReceipt` (G4) |
 | `broken_push_retry_on_timeout` | the outbox retries a push whose send timed out | `AtMostOnePushPerBuild` (G3) |
+| `broken_resend_after_crash` | a row left `sending` by a crash goes back to pending at restart | `AtMostOnePushPerBuild` |
 
-The last two are not in the plan's table; they show plan gaps G3 and G4.
+The last three are not in the plan's table; the first two show plan gaps G3 and G4, and the third covers the
+crash-in-sending case the plan's review added.
+
+R7 in the code: `behind` is computed as installed < current (dotted-integer comparison), not installed ≠ current. In
+the model installed can never be newer than current, so the two are the same there; the comment above
+`BehindMeansInstalledNotCurrent` in `Shelf.tla` says so.
 
 ## Fairness
 
@@ -103,5 +115,10 @@ depends on them. The comment above `Fairness` in `Shelf.tla` says the same.
 - **G5** With the timeout fair, a waiter that ignores a supersede still ends (with `timeout`), so it cannot break
   `EveryWaiterEnds`. It breaks the safety half of R8 instead: `WaiterAnswersFirst`. The design's timeout path re-reads
   the row before answering.
+- The code also accepts a receipt before its build is dropped (202). The drop that later stores that exact
+  (bundle, build number) links the receipt and opens the row in the same transaction, and settles its push as
+  skipped. The model does not include this step: it is R1's exact match applied at drop time instead of at
+  receipt time, and it is covered by an integration test in `shelf/test/shelf.test.ts` and
+  `tests/test_shelf_cli.py`.
 - Every receipt the model sends names a stored build. A receipt for an unknown build (an Xcode install) must still get
   a 2xx, or the app retries it forever and `EveryOpenReceipted` has no end state for it.

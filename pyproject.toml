@@ -1,0 +1,19 @@
+# Development environment only. airship.py stays a single-file uv script: its own
+# `# /// script` header (segno only) is what `./airship.py` runs with, so the legacy install
+# path never needs GitHub access. kit is a dev dependency so the notify tests can run kit's
+# real notifier in-process (their fake `uv` runs the child on the test interpreter); at run
+# time airship fetches kit lazily with `uv run --with`, pinned by KIT_REQUIREMENT in
+# airship.py. Keep the two pins equal.
+[project]
+name = "airship"
+version = "0"
+requires-python = ">=3.11"
+dependencies = ["segno"]
+
+[dependency-groups]
+dev = [
+  "treycausey-kit @ git+ssh://git@github.com/treycausey/kit.git@v0.26.0#subdirectory=python",
+]
+
+[tool.uv]
+package = false

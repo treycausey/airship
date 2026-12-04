@@ -48,7 +48,8 @@ CONSTANTS Bundles, MaxBuild, MaxTries, MaxLoss, MaxDups, MaxFaults, MaxPushTries
           BrokenWaiterIgnoresSupersede, \* waiter does not see a supersede
           BrokenAppForgetsPending,      \* relaunch drops other pending receipts
           BrokenInstalledLastArrival,   \* installed = last receipt to arrive (plan R7 as written)
-          BrokenPushRetryOnTimeout      \* outbox retries a push whose send timed out
+          BrokenPushRetryOnTimeout,     \* outbox retries a push whose send timed out
+          BrokenResendAfterCrash        \* a row found in `sending` at startup is sent again
 
 None == "none"
 Hashes == Bundles \X (1..MaxBuild)
@@ -69,10 +70,12 @@ VARIABLES
   prog,       \* progress per hash
   sup,        \* superseded flag per hash
   first,      \* which of opened/superseded happened first (the row's timestamps)
-  outbox,     \* push outbox row per hash: none, pending, settled (sent, unknown or dead:
-              \* nothing reads which once `pushes` records the outcome)
+  outbox,     \* push outbox row per hash: none, pending, sending (committed before the send),
+              \* settled (sent, unknown, dead or skipped: nothing reads which once `pushes`
+              \* records the outcome)
   ptries,     \* push attempts per hash while the row is pending (0 once settled)
   pushes,     \* pushes the provider accepted per hash
+  crashed,    \* the shelf has crashed and restarted once (bounds the crash step)
   rcv,        \* receipt rows: hashes the shelf has a receipt for (one device)
   installed,  \* shelf's installed build number per bundle (0 none)
   behind,     \* shelf's "behind" flag per bundle
@@ -88,7 +91,7 @@ VARIABLES
   dupChanged, \* history: a duplicate receipt changed shelf state
   wrongAnswer \* history: a waiter answered other than by what happened first
 
-shelfVars == <<rows, txn, prog, sup, first, outbox, ptries, pushes>>
+shelfVars == <<rows, txn, prog, sup, first, outbox, ptries, pushes, crashed>>
 rcptVars == <<rcv, installed, behind>>
 netVars == <<net, lost, dups, faults>>
 agentVars == <<ag, tries>>
@@ -100,7 +103,7 @@ TypeOK ==
   /\ rows \in [Hashes -> 0..2] /\ txn \subseteq Hashes
   /\ prog \in [Hashes -> Progs] /\ sup \in [Hashes -> BOOLEAN]
   /\ first \in [Hashes -> {None, "opened", "superseded"}]
-  /\ outbox \in [Hashes -> {None, "pending", "settled"}]
+  /\ outbox \in [Hashes -> {None, "pending", "sending", "settled"}] /\ crashed \in BOOLEAN
   /\ ptries \in [Hashes -> 0..MaxPushTries] /\ pushes \in [Hashes -> Nat]
   /\ rcv \subseteq Hashes /\ installed \in [Bundles -> 0..MaxBuild] /\ behind \in [Bundles -> BOOLEAN]
   /\ net \subseteq Msgs
@@ -113,7 +116,7 @@ TypeOK ==
 Init ==
   /\ rows = [h \in Hashes |-> 0] /\ txn = {} /\ prog = [h \in Hashes |-> "none"]
   /\ sup = [h \in Hashes |-> FALSE] /\ first = [h \in Hashes |-> None]
-  /\ outbox = [h \in Hashes |-> None] /\ ptries = [h \in Hashes |-> 0] /\ pushes = [h \in Hashes |-> 0]
+  /\ outbox = [h \in Hashes |-> None] /\ crashed = FALSE /\ ptries = [h \in Hashes |-> 0] /\ pushes = [h \in Hashes |-> 0]
   /\ rcv = {} /\ installed = [b \in Bundles |-> 0] /\ behind = [b \in Bundles |-> FALSE]
   /\ net = {} /\ lost = 0 /\ dups = 0 /\ faults = 0
   /\ ag = [h \in Hashes |-> "idle"] /\ tries = [h \in Hashes |-> 0]
@@ -203,7 +206,7 @@ ShelfRecvDrop(m) ==
        ELSE /\ txn' = txn \cup {m.h}
             /\ pushes' = IF BrokenPushBeforeCommit THEN [pushes EXCEPT ![m.h] = @ + 1] ELSE pushes
             /\ UNCHANGED <<outbox, ptries, agentVars, lost>>
-  /\ UNCHANGED <<rows, prog, sup, first, rcptVars, dups, faults, appVars, histVars>>
+  /\ UNCHANGED <<rows, prog, sup, first, crashed, rcptVars, dups, faults, appVars, histVars>>
 
 \* The drop transaction commits: the row, the supersede of the previous
 \* current build (R2) and the outbox row (R4), all at once. A drop older
@@ -230,35 +233,50 @@ ShelfCommit(h) ==
                                                   ELSE IF BrokenPushBeforeCommit THEN "settled"
                                                   ELSE "pending"]
                /\ behind' = [behind EXCEPT ![B(h)] = installed[B(h)] # 0 /\ installed[B(h)] # newCur]
-  /\ UNCHANGED <<ptries, pushes, rcv, installed, net, dups, faults, appVars, dupChanged, wrongAnswer>>
+  /\ UNCHANGED <<ptries, pushes, crashed, rcv, installed, net, dups, faults, appVars, dupChanged, wrongAnswer>>
 
 \* The commit fails (5xx or crash): nothing is stored, no reply.
 ShelfAbort(h) ==
   /\ h \in txn /\ faults < MaxFaults
   /\ txn' = txn \ {h} /\ faults' = faults + 1
-  /\ UNCHANGED <<rows, prog, sup, first, outbox, ptries, pushes, rcptVars, net, lost, dups,
+  /\ UNCHANGED <<rows, prog, sup, first, outbox, ptries, pushes, crashed, rcptVars, net, lost, dups,
                  agentVars, appVars, histVars>>
+
+\* Outbox: claim a pending row. The row is written `sending` and committed
+\* before the request goes out (R4), so a crash after the send cannot resend.
+PushBegin(h) ==
+  /\ outbox[h] = "pending" /\ ~sup[h]
+  /\ outbox' = [outbox EXCEPT ![h] = "sending"]
+  /\ UNCHANGED <<rows, txn, prog, sup, first, ptries, pushes, crashed, rcptVars, netVars, agentVars,
+                 appVars, histVars>>
+
+\* Outbox: the build was superseded before its push went out: settled `skipped`.
+PushSkip(h) ==
+  /\ outbox[h] = "pending" /\ sup[h]
+  /\ outbox' = [outbox EXCEPT ![h] = "settled"] /\ ptries' = [ptries EXCEPT ![h] = 0]
+  /\ UNCHANGED <<rows, txn, prog, sup, first, pushes, crashed, rcptVars, netVars, agentVars, appVars,
+                 histVars>>
 
 \* Outbox: the provider accepts the push.
 PushOk(h) ==
-  /\ outbox[h] = "pending"
+  /\ outbox[h] = "sending"
   /\ outbox' = [outbox EXCEPT ![h] = "settled"] /\ pushes' = [pushes EXCEPT ![h] = @ + 1]
   /\ ptries' = [ptries EXCEPT ![h] = 0]
-  /\ UNCHANGED <<rows, txn, prog, sup, first, rcptVars, netVars, agentVars, appVars, histVars>>
+  /\ UNCHANGED <<rows, txn, prog, sup, first, crashed, rcptVars, netVars, agentVars, appVars, histVars>>
 
 \* Outbox: a definite failure (refused, 4xx/5xx): recorded, retried up to
 \* MaxPushTries. Build state is untouched (R4).
 PushFail(h) ==
-  /\ outbox[h] = "pending" /\ ptries[h] < MaxPushTries
+  /\ outbox[h] = "sending" /\ ptries[h] < MaxPushTries
   /\ ptries' = [ptries EXCEPT ![h] = IF @ + 1 = MaxPushTries THEN 0 ELSE @ + 1]
   /\ outbox' = [outbox EXCEPT ![h] = IF ptries[h] + 1 = MaxPushTries THEN "settled" ELSE "pending"]
-  /\ UNCHANGED <<rows, txn, prog, sup, first, pushes, rcptVars, netVars, agentVars, appVars, histVars>>
+  /\ UNCHANGED <<rows, txn, prog, sup, first, pushes, crashed, rcptVars, netVars, agentVars, appVars, histVars>>
 
 \* Outbox: the send timed out. The provider may or may not have accepted it
 \* (`delivered`). The design marks the row unknown and does not retry
 \* (README, G3); BrokenPushRetryOnTimeout retries as for a definite failure.
 PushTimeout(h) ==
-  /\ outbox[h] = "pending" /\ ptries[h] < MaxPushTries
+  /\ outbox[h] = "sending" /\ ptries[h] < MaxPushTries
   /\ \E delivered \in BOOLEAN :
        pushes' = [pushes EXCEPT ![h] = @ + (IF delivered THEN 1 ELSE 0)]
   /\ ptries' = [ptries EXCEPT ![h] =
@@ -266,6 +284,19 @@ PushTimeout(h) ==
   /\ outbox' = [outbox EXCEPT ![h] =
                   IF ~BrokenPushRetryOnTimeout THEN "settled"   \* unknown
                   ELSE IF ptries[h] + 1 = MaxPushTries THEN "settled" ELSE "pending"]
+  /\ UNCHANGED <<rows, txn, prog, sup, first, crashed, rcptVars, netVars, agentVars, appVars, histVars>>
+
+\* The shelf crashes while a row is `sending` and restarts (once). The send
+\* may or may not have reached the provider. At startup the design turns the
+\* row `unknown` and never resends (R4); BrokenResendAfterCrash puts it back
+\* to pending.
+ShelfCrash(h) ==
+  /\ outbox[h] = "sending" /\ ~crashed
+  /\ crashed' = TRUE
+  /\ \E delivered \in BOOLEAN :
+       pushes' = [pushes EXCEPT ![h] = @ + (IF delivered THEN 1 ELSE 0)]
+  /\ outbox' = [outbox EXCEPT ![h] = IF BrokenResendAfterCrash THEN "pending" ELSE "settled"]
+  /\ ptries' = [ptries EXCEPT ![h] = IF BrokenResendAfterCrash THEN @ ELSE 0]
   /\ UNCHANGED <<rows, txn, prog, sup, first, rcptVars, netVars, agentVars, appVars, histVars>>
 
 \* The app gets the 2xx (or the ack is lost): the receipt is no longer
@@ -296,7 +327,7 @@ ShelfRecvRcpt(m) ==
         /\ installed' = [installed EXCEPT ![b] = newInst]
         /\ behind' = [behind EXCEPT ![b] = newInst # 0 /\ newInst # CurN(b)]
         /\ dupChanged' = (dupChanged \/ (h \in rcv /\ (newInst # installed[b] \/ prog[tgt] # "opened")))
-  /\ UNCHANGED <<rows, txn, sup, outbox, ptries, pushes, faults, agentVars, inst, launched, wrongAnswer>>
+  /\ UNCHANGED <<rows, txn, sup, outbox, ptries, pushes, crashed, faults, agentVars, inst, launched, wrongAnswer>>
 
 (* ----------------------------------------------------------------- phone *)
 
@@ -307,13 +338,13 @@ FetchPartial(h) ==
                 [] BrokenDownloadRegresses /\ prog[h] \in {"downloaded", "opened"} -> "downloading"
                 [] OTHER -> prog[h]
      IN p # prog[h] /\ SetProg(h, p)
-  /\ UNCHANGED <<rows, txn, sup, first, outbox, ptries, pushes, rcptVars, netVars, agentVars, appVars,
+  /\ UNCHANGED <<rows, txn, sup, first, outbox, ptries, pushes, crashed, rcptVars, netVars, agentVars, appVars,
                  dupChanged, wrongAnswer>>
 
 FetchFull(h) ==
   /\ rows[h] > 0 /\ ~sup[h] /\ prog[h] \in {"ready", "downloading"}
   /\ SetProg(h, "downloaded")
-  /\ UNCHANGED <<rows, txn, sup, first, outbox, ptries, pushes, rcptVars, netVars, agentVars, appVars,
+  /\ UNCHANGED <<rows, txn, sup, first, outbox, ptries, pushes, crashed, rcptVars, netVars, agentVars, appVars,
                  dupChanged, wrongAnswer>>
 
 (* ------------------------------------------------------------------- app *)
@@ -354,7 +385,8 @@ Recv(m) == ShelfRecvDrop(m) \/ ShelfRecvRcpt(m)
 Next ==
   \/ \E h \in Hashes :
        \/ AgentDrop(h) \/ AgentRetry(h) \/ AgentGiveUp(h) \/ WaiterWake(h) \/ WaiterTimeout(h)
-       \/ ShelfCommit(h) \/ ShelfAbort(h) \/ PushOk(h) \/ PushFail(h) \/ PushTimeout(h)
+       \/ ShelfCommit(h) \/ ShelfAbort(h) \/ PushBegin(h) \/ PushSkip(h)
+       \/ PushOk(h) \/ PushFail(h) \/ PushTimeout(h) \/ ShelfCrash(h)
        \/ FetchPartial(h) \/ FetchFull(h)
   \/ \E b \in Bundles : Launch(b) \/ \E n \in 1..MaxBuild : Install(b, n) \/ SendReceipt(b, n)
   \/ \E m \in net : Recv(m) \/ Lose(m)
@@ -405,6 +437,9 @@ ReceiptIdempotent == ~dupChanged
 Monotone == ~regressed
 
 \* R7: behind is installed # current, and installed is the newest receipted build.
+\* The code computes behind as installed < current. The two agree here: every
+\* receipt in the model names a stored build, and no stored build is above
+\* current (current is the highest build number), so installed <= current.
 BehindMeansInstalledNotCurrent ==
   \A b \in Bundles : behind[b] <=> (installed[b] # 0 /\ installed[b] # CurN(b))
 NewestReceipt(b) == LET ns == {N(h) : h \in {x \in rcv : B(x) = b}}

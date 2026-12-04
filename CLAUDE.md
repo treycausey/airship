@@ -45,18 +45,40 @@ contract other projects rely on — do not break it silently.
   worker from another app has claimed that origin and would intercept the
   install page — a different port is a different origin. Default is defined
   by `DEFAULT_HTTPS_PORT` in `airship.py`.
-- **CLI surface is exactly three args**: positional `ipa` (optional — defaults
-  to the newest `.ipa` under the current directory), `--stay`, `--https-port`.
-  Treat this as the stable interface; anything else is an implementation
-  detail of `airship.py`.
+- **Legacy CLI surface is exactly three args**: positional `ipa` (optional —
+  defaults to the newest `.ipa` under the current directory), `--stay`,
+  `--https-port`. It is unchanged by the shelf.
+- **Subcommands `drop` and `pack` are stable surface too** (approved by Trey,
+  2026-12-03). `airship.py drop <ipa> [--repo] [--commit] [--notes]
+  [--wait opened] [--timeout S] [--json] [--shelf URL]` puts a build on the
+  shelf; its exit codes are a contract: 0 ok, 2 usage, 3 wait timed out,
+  4 superseded, 5 shelf unreachable (no answer at all), 6 refused (any answer
+  that did not store the build, or a 4xx while waiting; the message is
+  printed). `airship.py pack
+  [<xcarchive>] [--out] [--project|--workspace --scheme --configuration
+  --timeout]` makes a signed `.ipa` (archiving first in tmux session `main`
+  when given a project). A first positional of `drop` or `pack` selects the
+  subcommand; anything else is the legacy CLI. Anything not listed here is an
+  implementation detail of `airship.py`.
+- **The shelf** (`shelf/`, Bun + TypeScript) binds `127.0.0.1:4193` and is
+  published with `tailscale serve --https=4194`. Callers use `airship drop`,
+  not its HTTP API. It finds its public URL from `tailscale status`; never
+  hardcode the tailnet hostname anywhere in this public repo. The rules it
+  must keep (R1–R10) are in `docs/2026-12-03-shelf-proof-plan.md` and are
+  model-checked by `verification/check.sh`; change the model with the code.
 - **Push notification needs no caller setup.** When airship's own
   Varlock schema resolves `PUSHOVER_TOKEN` (vault item `airship`) and
   `PUSHOVER_USER` (shared item `pushover-user`) from the self-hosted
   Vaultwarden via `bwp()`, it sends a Pushover
   notification that links to the install page once the page is live. It
   reads those keys through `varlock run --path <airship dir>`, not from the
-  caller's environment. A failed send prints a warning and never stops the
-  run.
+  caller's environment, in a child process that sends with kit's
+  `treycausey_kit.notify` (so no secret enters airship's own process). That
+  child gets kit lazily via `uv run --with <KIT_REQUIREMENT>`; kit is never a
+  dependency of the script itself, so the install flow works with a cold uv
+  cache and no GitHub SSH. A failed send (including a failed kit fetch) prints
+  a warning and never stops the run. The shelf sends its
+  own push, at most one per build, with the same vault items.
 
 ## Do not edit
 
@@ -75,9 +97,13 @@ sequence here.
 
 - Single-file `uv` inline-script (`# /// script` header declares
   `requires-python` and the one dependency, `segno`). Run directly as
-  `./airship.py`; no separate install step.
+  `./airship.py`; no separate install step. Do not add a git dependency to the
+  header (a test enforces this). `pyproject.toml` is for the dev environment
+  only (`package = false`, kit in the `dev` group); keep its kit pin equal to
+  `KIT_REQUIREMENT` in `airship.py`.
 - Tests: `uv run --with pytest --with segno pytest tests/` (see README's
-  Development section). Fixtures live under `tests/fixtures/`, including a
+  Development section). Shelf: `cd shelf && bun run test` and
+  `bun run typecheck`. Model: `TLC_WORKERS=2 bash verification/check.sh`. Fixtures live under `tests/fixtures/`, including a
   synthetic unsigned `.ipa` built from a real iOS binary's `Info.plist`.
 - This file (`file-length: accept` marker at the top of `airship.py`) is
   deliberately kept as one file — do not split it into a package without

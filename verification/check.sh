@@ -70,6 +70,22 @@ else
   /usr/bin/grep -vE '^(Progress|Starting|Computing|Checking temporal|Finished checking|Parsing|Semantic)' "$WORK/design.out" | head -80
 fi
 
+# The design once more with MaxPushTries = 2: a definite push failure is retried once, and every rule still holds.
+sed -e 's/^  MaxPushTries = 1$/  MaxPushTries = 2/' "$here/Shelf.cfg" >"$WORK/design_push2.cfg"
+if ! /usr/bin/grep -q '^  MaxPushTries = 2$' "$WORK/design_push2.cfg"; then
+  failed=1
+  echo "FAIL  design_push2: Shelf.cfg has no 'MaxPushTries = 1' line to raise"
+else
+  tlc design_push2 "$WORK/design_push2.cfg"
+  if passed "$WORK/design_push2.out"; then
+    echo "PASS  design with MaxPushTries=2: all invariants and liveness hold ($(states "$WORK/design_push2.out"))"
+  else
+    failed=1
+    echo "FAIL  design with MaxPushTries=2: TLC output:"
+    /usr/bin/grep -vE '^(Progress|Starting|Computing|Checking temporal|Finished checking|Parsing|Semantic)' "$WORK/design_push2.out" | head -80
+  fi
+fi
+
 # The design's constants, with one probe invariant: each must be violated.
 for probe in ProbeNeverOpened ProbeNeverSuperseded ProbeNeverBehind; do
   sed -e '/^INVARIANTS/,$d' "$here/Shelf.cfg" >"$WORK/$probe.cfg"

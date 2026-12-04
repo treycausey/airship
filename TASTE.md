@@ -6,6 +6,7 @@ airship grows from a one-shot installer into a **shelf**: one page on Trey's pho
 
 **Chosen: Layered paper cut, recoloured onto deep greens.** Each app is a cut plane: the current build sits on top with a soft shadow, and the builds it replaced sit beneath it, offset by a few pixels. The stack *is* the history. Planes rise or settle slowly when their state changes. It reads as a calm tool, it gives depth without 3D, and it maps one-to-one onto the data (newest on top).
 
+- The card's top plane is `#24453f` and its edge `#2f5a50`, not the other way round: sage text on `#2f5a50` is 3.2:1 and fails WCAG AA, while on `#24453f` it passes. The planes beneath use darker `#1f3d37` / `#1a3530`, offset 6 and 12 px.
 - Page `#16302b`, planes `#24453f` / `#2f5a50`, sage `#8fae9a` for secondary text, ink `#e6efe9`, and one signal colour `#f2b84b` used only for "new, not opened yet" and "behind". The colours come from the paper-cut candidate's greens, with no cream stock.
 - Rejected: **TestFlight clone** (white list, blue pills): it would look borrowed, and the job here is different (agents drop builds, the app answers back). **Swiss grit / Riso / Sodium**: used by the last three projects. **Lit night room (3D)**: a phone page Trey opens for five seconds at a time needs to be instant, not a scene.
 

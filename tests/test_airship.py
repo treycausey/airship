@@ -10,6 +10,7 @@ and device UDIDs, which do not belong in a public repo.
 from __future__ import annotations
 
 import datetime
+import io
 import json
 import os
 import plistlib
@@ -867,7 +868,7 @@ def _preflight(monkeypatch, profile: dict, known: frozenset[str]) -> None:
 def test_signing_warns_on_expired_profile(warnings, monkeypatch):
     profile = _fixture_profile()
     profile["ExpirationDate"] = datetime.datetime(
-        2020, 1, 1, tzinfo=datetime.timezone.utc
+        2020, 1, 1, tzinfo=datetime.UTC
     )
     _preflight(monkeypatch, profile, frozenset())
     assert any("EXPIRED" in w for w in warnings)
@@ -876,7 +877,7 @@ def test_signing_warns_on_expired_profile(warnings, monkeypatch):
 def test_signing_warns_when_profile_expires_soon(warnings, monkeypatch):
     profile = _fixture_profile()
     profile["ExpirationDate"] = datetime.datetime.now(
-        tz=datetime.timezone.utc
+        tz=datetime.UTC
     ) + datetime.timedelta(days=3)
     _preflight(monkeypatch, profile, frozenset({KNOWN_IPHONE}))
     assert any("expires" in w and "EXPIRED" not in w for w in warnings)
@@ -1157,12 +1158,29 @@ def _fake_pushover(reply: bytes):
     return server, received
 
 
+# Stub: `uv run … --with <kit> python ARGS` runs ARGS on the test interpreter, which has
+# kit from the dev dependency group, so the real kit notifier runs with no network fetch.
+FAKE_UV = f"""#!/bin/sh
+while [ "$1" != "python" ]; do shift; done; shift
+exec {sys.executable} "$@"
+"""
+
+# Stub: a cold uv cache on a machine with no GitHub SSH.
+FAKE_UV_NO_KIT = """#!/bin/sh
+echo "error: Failed to fetch: git+ssh://git@github.com/treycausey/kit.git" >&2
+echo "  Caused by: ssh: Could not resolve hostname github.com" >&2
+exit 2
+"""
+
+
 @pytest.fixture
 def notify_env(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "varlock").write_text(FAKE_VARLOCK)
     (bin_dir / "varlock").chmod(0o755)
+    (bin_dir / "uv").write_text(FAKE_UV)
+    (bin_dir / "uv").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
     env_dir = tmp_path / "airship"
     env_dir.mkdir()
@@ -1175,7 +1193,7 @@ META = {"title": "Gam & bat", "version": "1.2", "bundle_id": "com.x.y"}
 
 def test_notify_posts_encoded_fields_with_secrets_off_argv(notify_env, monkeypatch, capsys):
     server, received = _fake_pushover(b'{"status":1,"request":"r"}')
-    monkeypatch.setattr(airship, "PUSHOVER_URL", f"http://127.0.0.1:{server.server_port}/")
+    monkeypatch.setattr(airship, "PUSHOVER_BASE_URL", f"http://127.0.0.1:{server.server_port}")
     argv = airship.pushover_argv(f"{BASE_URL}/", META, notify_env)
     assert not any("tok123" in a or "usr456" in a for a in argv)
 
@@ -1195,10 +1213,73 @@ def test_notify_posts_encoded_fields_with_secrets_off_argv(notify_env, monkeypat
 
 def test_notify_warns_when_pushover_rejects(notify_env, monkeypatch, capsys):
     server, _ = _fake_pushover(b'{"status":0,"errors":["application token is invalid"]}')
-    monkeypatch.setattr(airship, "PUSHOVER_URL", f"http://127.0.0.1:{server.server_port}/")
+    monkeypatch.setattr(airship, "PUSHOVER_BASE_URL", f"http://127.0.0.1:{server.server_port}")
     airship.notify_ready(f"{BASE_URL}/", META, notify_env)
     server.shutdown()
     assert "token is invalid" in capsys.readouterr().err
+
+
+def test_script_header_needs_no_git_dependency():
+    # The legacy install path must run with a cold uv cache and no GitHub access:
+    # kit is fetched only by the push child, only when push is configured.
+    header = (Path(airship.__file__).read_text().split("# ///", 2)[1])
+    assert "git+" not in header and "treycausey-kit" not in header
+    assert "segno" in header
+
+
+def test_notify_runs_kit_through_uv_with_the_pinned_requirement(notify_env):
+    argv = airship.pushover_argv(f"{BASE_URL}/", META, notify_env)
+    tail = argv[argv.index("--") + 1:]
+    assert tail[:6] == ["uv", "run", "--quiet", "--no-project", "--with", airship.KIT_REQUIREMENT]
+    assert "@v0.26.0#subdirectory=python" in airship.KIT_REQUIREMENT
+
+
+def test_notify_child_that_cannot_fetch_kit_is_only_a_warning(notify_env, capsys):
+    (notify_env.parent / "bin" / "uv").write_text(FAKE_UV_NO_KIT)
+    airship.notify_ready(f"{BASE_URL}/", META, notify_env)  # must not raise
+    err = capsys.readouterr().err
+    assert "Push notification failed" in err
+    assert "Could not resolve hostname github.com" in err
+
+
+def test_notify_skipped_without_uv(notify_env, monkeypatch, capsys):
+    real_which = shutil.which
+    monkeypatch.setattr(airship.shutil, "which", lambda name: None if name == "uv" else real_which(name))
+    airship.notify_ready(f"{BASE_URL}/", META, notify_env)
+    assert "`uv` not found" in capsys.readouterr().err
+
+
+class _Tty(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def test_colour_only_on_a_tty_and_never_with_no_color(monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    out, err = _Tty(), _Tty()
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    airship.ok("done")
+    airship.warn("careful")
+    assert "\x1b[32m✓ done" in out.getvalue() and "\x1b[33m⚠ careful" in err.getvalue()
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    out2, err2 = _Tty(), _Tty()
+    monkeypatch.setattr(sys, "stdout", out2)
+    monkeypatch.setattr(sys, "stderr", err2)
+    airship.ok("done")
+    airship.warn("careful")
+    airship.fail("broken")
+    assert out2.getvalue() == "\n  ✓ done\n"
+    assert err2.getvalue() == "⚠ careful\n✗ broken\n"
+
+    monkeypatch.delenv("NO_COLOR")
+    piped_out, piped_err = io.StringIO(), io.StringIO()  # not a TTY
+    monkeypatch.setattr(sys, "stdout", piped_out)
+    monkeypatch.setattr(sys, "stderr", piped_err)
+    airship.ok("done")
+    airship.warn("careful")
+    assert "\x1b" not in piped_out.getvalue() + piped_err.getvalue()
 
 
 def test_notify_off_without_env_local(tmp_path, capsys):

@@ -84,7 +84,10 @@ Reachability probes, each of which must be violated (so the design run is not va
 
 ## Exit codes for `airship drop --wait`
 
-0 opened · 3 timeout · 4 superseded · 5 shelf unreachable · 2 usage. `--json` prints the final build record.
+0 opened · 3 timeout · 4 superseded · 5 shelf unreachable · 6 refused · 2 usage. `--json` prints the final build record.
+5 means no answer at all (connection refused, reset or timed out). 6 means the shelf answered but did not store the
+build (400/409/413/422 by policy, a guard's 403/421, or a server error), or `--wait` got a 4xx such as 404 for a build
+that is gone; the shelf's message is printed. (6 added 2026-12-03 at review.)
 
 ## Review
 

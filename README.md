@@ -96,7 +96,11 @@ the QR code. Set it up once:
    Pushover-compatible server instead of `api.pushover.net`.
 
 airship reads these values with `varlock run --path <airship dir>`, so the
-notification works whichever directory you call airship from. With no
+notification works whichever directory you call airship from. The send uses
+kit's notifier, which airship fetches only at this point, with
+`uv run --with treycausey-kit@…` (GitHub over SSH, then cached by uv). The
+install itself never needs it: if the fetch fails (a cold cache with no SSH),
+airship prints `Push notification failed …` and keeps serving. With no
 `.env.local`, airship prints `Push notification: off` and continues. If a
 send fails, airship prints a warning and keeps serving. Install links work
 only in Safari: if the link opens in another browser view and **Install**
@@ -133,6 +137,131 @@ If it still shows the wrong app, cheapest first:
 airship never overwrites another service's Serve mapping: it refuses with
 instructions instead. A mapping on any port *other* than the one it is using is
 not a conflict and is left alone.
+
+## The shelf: `airship drop` and `airship pack`
+
+The legacy command above serves one build until the phone fetches it. The
+**shelf** is a long-running service (`shelf/`, Bun + TypeScript) that always
+holds the current build of every app an agent has dropped. It serves one page
+with one card per app showing what changed, an Install button, and the
+build's state: Install, Installing… (with bytes), Installed, Opened or Behind.
+The app reports "Opened" itself: its first launch posts a receipt. The design
+and its rules are in
+[`docs/2026-12-03-shelf-proof-plan.md`](docs/2026-12-03-shelf-proof-plan.md),
+and the model that checks them is in [`verification/`](verification/README.md).
+
+```sh
+./airship.py drop path/to/App.ipa                  # put a build on the shelf (one push to the phone)
+./airship.py drop App.ipa --notes "- Fixed sync"   # say what changed (default: git log since the shelf's build)
+./airship.py drop App.ipa --wait opened --timeout 900   # block until the app opens on the phone
+./airship.py pack path/to/App.xcarchive            # make App.ipa next to the archive
+./airship.py pack --project App.xcodeproj --scheme App  # archive in tmux, then pack
+```
+
+`drop` flags: `--repo` and `--commit` (default: the IPA's git repo and its
+HEAD), `--notes`, `--wait opened`, `--timeout` (seconds, default 600),
+`--json` (print the final build record) and `--shelf` (default
+`http://127.0.0.1:4193`, or `$AIRSHIP_SHELF`). Dropping the same file twice is
+safe: the shelf matches it by sha256 and returns the existing build, with no
+second push. The build number (`CFBundleVersion`) must be dotted integers and
+must differ from the current build's.
+
+`drop` exit codes, a stable contract for agents:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Stored (or, with `--wait opened`, the app opened this build) |
+| 2 | Usage error |
+| 3 | `--wait` timed out |
+| 4 | Superseded: a newer build is current (also a late, older drop) |
+| 5 | The shelf is unreachable: no answer at all (refused, reset, timed out) |
+| 6 | The shelf answered but refused: not an iOS app, a non-numeric or equal build number, over 1 GiB (413), a guard's 403/421, a server error, or `--wait` found the build gone (404). Its message is printed |
+
+`--commit` must be a commit id (7 to 40 hex digits). `--wait` keeps polling through
+shelf restarts, dropped connections and 5xx answers until its own `--timeout`.
+
+**Receipts that arrive before the drop.** If the app already reported this exact
+build number (for example it was installed from Xcode, or its first launch beat
+the drop), the drop links that receipt and the build is `opened` at once:
+`--wait opened` exits 0 immediately and no push is sent. The match is exact
+(bundle id and build number), which is why the shelf refuses a second IPA with
+the same build number. The limitation: such a build counts as opened even if the
+copy on the phone came from somewhere else, as long as it carries the same
+build number.
+
+`pack` zips `Products/Applications/*.app` from an `.xcarchive` into
+`Payload/` with `ditto --norsrc --noextattr --keepParent`, so the result keeps
+its signature and has no `__MACOSX` entries. It warns when the build number is
+not numeric or equals the shelf's current build. With `--project` or
+`--workspace` (plus `--scheme`, `--configuration`, `--timeout`) it first runs
+`xcodebuild archive` in a window of the tmux session `main` (or
+`$AIRSHIP_TMUX_SESSION`), because only a login session can read the signing
+keychain.
+
+### Running the shelf
+
+The shelf binds `127.0.0.1:4193`. To reach it from the phone, publish it once
+on the tailnet: `tailscale serve --bg --https=4194 http://127.0.0.1:4193`. The
+shelf finds its public URL (for the push link and the install manifest) from
+`tailscale status`, so no hostname is configured anywhere.
+
+```sh
+cd shelf
+bun install
+varlock run -- bun run start   # dev run; the push keys come from .env.schema
+bun run test                   # bun test with a 20 s per-test timeout
+bun run typecheck
+```
+
+As a launchd service it is installed with kit's deploy tool from
+`shelf/deploy.config.json` (label `com.treycausey.airship-shelf`): it runs the
+typecheck and the tests, writes the plist (with `HOME` set and `varlock run`
+in front), loads it and polls `/healthz`:
+
+```sh
+cd shelf
+bun run node_modules/@treycausey/kit/bin/deploy-launchd.ts install deploy.config.json  # first time
+bun run node_modules/@treycausey/kit/bin/deploy-launchd.ts deploy deploy.config.json   # later releases
+bun run deploy:check   # diff the installed plist against the config
+```
+
+The service must run from a checkout of `main` (not an agent worktree), since
+launchd keeps the working directory in the plist.
+
+Settings (environment, all optional):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SHELF_PORT` | `4193` | Loopback port |
+| `SHELF_PUBLIC_PORT` | `4194` | Tailscale Serve HTTPS port |
+| `SHELF_DATA` | `~/Library/Application Support/airship-shelf` | SQLite, IPAs and icons |
+| `SHELF_PUBLIC_URL` | from `tailscale status` | Override the public URL |
+| `SHELF_SELF_IPS` | from `tailscale ip` | This Mac's tailnet IPs; its own fetches never count as downloads |
+| `SHELF_NO_TAILSCALE` | unset | Skip the tailscale lookups (tests) |
+| `PUSHOVER_TOKEN`, `PUSHOVER_USER` | from the vault | Push keys; with neither, pushes are skipped |
+| `PUSHOVER_BASE_URL` | Pushover | A Pushover-compatible server such as Squillo |
+| `SHELF_PUSH_TRIES` | `2` | Sends per build after definite failures |
+| `SHELF_PUSH_TIMEOUT_MS` | `15000` | One send's timeout |
+| `SHELF_PUSH_DELAY_MS` | `3000` | Wait before the first send |
+| `SHELF_PUSH_RETRY_MS` | `30000` | Wait between sends |
+| `SHELF_MAX_IPA_BYTES` | `1073741824` (1 GiB, also the maximum) | Largest IPA a drop accepts; larger gets 413 |
+
+Uploads are streamed: the shelf writes the IPA to `incoming/` as it arrives and
+hashes it on the way, so memory stays small whatever the IPA's size. Temp files
+older than an hour in `incoming/` are removed at startup.
+
+Each build sends at most one push, at priority 0 with `collapse` set to the
+bundle id, so a newer build's push replaces the older one on the lock screen.
+A send that timed out may have been delivered, so it is never retried.
+
+Routes: `GET /` (the page; `?fragment=1` returns just the cards),
+`GET /events` (server-sent events), `GET /healthz`,
+`GET /apple-touch-icon.png`, `GET /b/<id>/manifest.plist`,
+`GET /b/<id>/app.ipa` (supports `Range`), `GET /b/<id>/icon.png`,
+`POST /api/builds` (multipart: `ipa`, `repo`, `commit`, `branch`, `notes`),
+`GET /api/builds`, `GET /api/builds/<id>`,
+`GET /api/builds/<id>/wait?timeout=<s>`, `POST /api/receipts`
+(`{bundle, build, device, deviceName}`) and `GET /api/notes`.
 
 ## How it works
 
@@ -190,6 +319,12 @@ Funnel), and the local HTTP server binds `127.0.0.1` only.
 ```sh
 uv run --with pytest --with segno pytest tests/
 ```
+
+`pyproject.toml` exists only so `uv` can build a dev environment for editors and
+tests (kit is in its `dev` dependency group, so the notify tests run kit's real
+notifier); `airship.py` itself still runs from its inline `# /// script` header,
+which has only `segno`. `tests/test_shelf_cli.py` drives `drop` and `pack` against a real
+shelf process on a throwaway data dir, with fake `tmux` and `xcodebuild`.
 
 Tests use `tests/fixtures/Gambatte-fixture.ipa`, built from a real iOS build's
 binary `Info.plist` plus a synthetic, unsigned provisioning profile (a real

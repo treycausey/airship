@@ -1,15 +1,23 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["segno"]
+# dependencies = [
+#   "segno",
+# ]
 # ///
 # file-length: accept — single-file uv script by design.
 """airship — install a finished iOS .ipa onto your iPhone over the air via Tailscale.
 
 Usage:
     ./airship.py [app.ipa] [--stay] [--https-port N]
+    ./airship.py drop <app.ipa> [--repo PATH] [--commit SHA] [--notes TEXT]
+                                [--wait opened] [--timeout S] [--json] [--shelf URL]
+    ./airship.py pack <App.xcarchive> [--out FILE.ipa]
+    ./airship.py pack --project P.xcodeproj|--workspace W.xcworkspace --scheme S
+                      [--configuration Release] [--out FILE.ipa]
 
 With no argument, serves the newest .ipa found under the current directory.
+`drop` and `pack` talk to the shelf service (shelf/ in this repo); see README.md.
 
 To stop a backgrounded airship, prefer SIGINT: `pkill -INT -f airship.py`. That
 runs the full cleanup — Serve mapping released, staging dir removed. Signalling
@@ -44,6 +52,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from collections.abc import Callable, Iterator
 from html import escape
 from pathlib import Path
 from urllib.parse import quote
@@ -186,12 +195,30 @@ def _printable(s: str) -> str:
     return re.sub(r"[\x00-\x1f\x7f]", "�", s)
 
 
+def _colour(stream) -> bool:
+    """ANSI colour only on a terminal, and never with NO_COLOR set (no-color.org)."""
+    if os.environ.get("NO_COLOR"):
+        return False
+    try:
+        return stream.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def _paint(code: str, text: str, stream=None) -> str:
+    return f"\033[{code}m{text}\033[0m" if _colour(stream or sys.stdout) else text
+
+
 def warn(msg: str) -> None:
-    print(f"\033[33m⚠ {msg}\033[0m", file=sys.stderr)
+    print(_paint("33", f"⚠ {msg}", sys.stderr), file=sys.stderr)
 
 
 def ok(msg: str) -> None:
-    print(f"\n  \033[32m✓ {msg}\033[0m")
+    print(f"\n  {_paint('32', f'✓ {msg}')}")
+
+
+def fail(msg: str) -> None:
+    print(_paint("31", f"✗ {msg}", sys.stderr), file=sys.stderr)
 
 
 # --------------------------------------------------------------------------- #
@@ -776,18 +803,31 @@ def probe_landing(url: str) -> None:
 # Push notification. Credentials live in airship's OWN Varlock `.env.local`
 # (next to this file), not the caller's environment: airship runs from other
 # projects' directories, so it resolves them with `varlock run --path`. The
-# secrets reach curl on stdin via printf (a shell builtin), never on an argv
-# that `ps` would show.
-PUSHOVER_URL = "https://api.pushover.net/1/messages.json"
-_PUSHOVER_SH = (
-    # A self-hosted Pushover-compatible server can serve the same API;
-    # PUSHOVER_BASE_URL points there.
-    'u="$5"; [ -n "${PUSHOVER_BASE_URL:-}" ] && u="${PUSHOVER_BASE_URL%/}/1/messages.json"; '
-    'printf "token=%s&user=%s" "$PUSHOVER_TOKEN" "$PUSHOVER_USER" | '
-    'curl -sS --max-time 15 --data-binary @- '
-    '--data-urlencode "title=$1" --data-urlencode "message=$2" '
-    '--data-urlencode "url=$3" --data-urlencode "url_title=$4" "$u"'
+# send itself is kit's notifier (treycausey_kit.notify), run in a child Python
+# that varlock starts with the secrets in its environment: they never appear
+# on an argv that `ps` would show, and never enter this process.
+#
+# kit is NOT a dependency of this script: the install flow must work with a
+# cold uv cache and no GitHub SSH access. Only when push is configured does
+# the child fetch kit (`uv run --with`), and if that fails the run gets a
+# "Push notification failed" warning and keeps serving.
+PUSHOVER_BASE_URL = "https://api.pushover.net"
+KIT_REQUIREMENT = (
+    "treycausey-kit @ git+ssh://git@github.com/treycausey/kit.git@v0.26.0#subdirectory=python"
 )
+NOTIFY_TIMEOUT_S = 90  # a cold uv cache clones kit before the 15 s send
+_NOTIFY_CHILD = """\
+import json, os, sys
+from treycausey_kit.notify import Notifier, NotifyError, is_stored_without_devices
+title, message, url, url_title, base = sys.argv[1:6]
+try:
+    Notifier(os.environ.get("PUSHOVER_TOKEN"), os.environ.get("PUSHOVER_USER"),
+             os.environ.get("PUSHOVER_BASE_URL") or base, timeout_s=15).send(
+        message, title=title, url=url, url_title=url_title)
+    print(json.dumps({"ok": True}))
+except NotifyError as exc:  # kit scrubs the token and user from the message
+    print(json.dumps({"ok": is_stored_without_devices(exc), "error": str(exc)}))
+"""
 
 
 def pushover_argv(landing: str, meta: dict[str, str], env_dir: Path) -> list[str]:
@@ -796,9 +836,10 @@ def pushover_argv(landing: str, meta: dict[str, str], env_dir: Path) -> list[str
     return [
         "varlock", "run", "--path", str(env_dir),
         "--filter", "PUSHOVER_TOKEN,PUSHOVER_USER,PUSHOVER_BASE_URL", "--",
-        "sh", "-c", _PUSHOVER_SH, "airship-notify",
-        title[:250], message[:1024], landing, f"Install {meta['title']}"[:100],
-        PUSHOVER_URL,
+        "uv", "run", "--quiet", "--no-project", "--with", KIT_REQUIREMENT,
+        "python", "-I", "-c", _NOTIFY_CHILD,
+        title, message, landing, f"Install {meta['title']}",
+        PUSHOVER_BASE_URL,
     ]
 
 
@@ -816,25 +857,33 @@ def notify_ready(landing: str, meta: dict[str, str], env_dir: Path) -> None:
     if not configured:
         print(f"  Push notification: off (no {env_local}).")
         return
-    if shutil.which("varlock") is None:
-        warn("Push notification skipped: `varlock` not found on PATH.")
-        return
+    for tool in ("varlock", "uv"):
+        if shutil.which(tool) is None:
+            warn(f"Push notification skipped: `{tool}` not found on PATH.")
+            return
     try:
         out = subprocess.run(
             pushover_argv(landing, meta, env_dir),
-            capture_output=True, text=True, timeout=30, check=False,
+            capture_output=True, text=True, timeout=NOTIFY_TIMEOUT_S, check=False,
         )
     except subprocess.TimeoutExpired:
-        warn("Push notification failed: Pushover did not answer within 30s.")
+        warn(f"Push notification failed: no answer within {NOTIFY_TIMEOUT_S}s "
+             "(fetching kit, or Pushover).")
+        return
+    except OSError as exc:
+        warn(f"Push notification failed: {exc}")
         return
     try:
-        sent = out.returncode == 0 and json.loads(out.stdout).get("status") == 1
-    except (json.JSONDecodeError, AttributeError):
+        result = json.loads(out.stdout.strip().splitlines()[-1])
+        sent = out.returncode == 0 and result.get("ok") is True
+        detail = str(result.get("error") or "")
+    except (json.JSONDecodeError, AttributeError, IndexError):
         sent = False
+        detail = (out.stdout + out.stderr).strip()
     if sent:
         print("  Push notification: \033[32m✓\033[0m sent via Pushover.")
     else:
-        detail = _printable((out.stdout + out.stderr).strip())[:500]
+        detail = _printable(detail or out.stderr.strip())[:500]
         warn(f"Push notification failed (exit {out.returncode}): {detail}")
 
 
@@ -1208,8 +1257,500 @@ def _print_handoff(meta: dict[str, str], base_url: str, port: int) -> None:
     print(f"  itms link (debug): {itms_url(base_url)}")
 
 
+# --------------------------------------------------------------------------- #
+# Shelf subcommands: `airship drop` and `airship pack`
+# --------------------------------------------------------------------------- #
+#
+# The shelf (shelf/ in this repo) is a long-running service that keeps the
+# current build of every app on one page. `drop` hands it an IPA; `pack` makes
+# the IPA from an .xcarchive (or archives first). Exit codes for `drop` are part
+# of the contract (docs/2026-12-03-shelf-proof-plan.md).
+
+DEFAULT_SHELF = "http://127.0.0.1:4193"
+EXIT_OK, EXIT_USAGE, EXIT_TIMEOUT, EXIT_SUPERSEDED, EXIT_UNREACHABLE, EXIT_REFUSED = 0, 2, 3, 4, 5, 6
+NOTES_MAX_LINES = 20
+FIRST_DROP_NOTES = 5  # with nothing on the shelf yet, the last few commits
+STAMP_HINT = (
+    "stamp the build number with CURRENT_PROJECT_VERSION=$(git rev-list --count HEAD) "
+    "(`airship pack --project … --scheme …` does this)"
+)
+_BUILD_RE = re.compile(r"\d+(\.\d+)*")
+
+
+class ShelfUnreachable(AirshipError):
+    """The shelf did not answer (refused, reset, or timed out)."""
+
+
+def _git(repo: Path | str, *args: str) -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
+
+
+# The shelf is on loopback (or the tailnet): never route it through a proxy.
+_SHELF_OPENER = None
+
+
+def _shelf_request(
+    method: str,
+    url: str,
+    *,
+    body: bytes | Iterator[bytes] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 30,
+) -> tuple[int, dict]:
+    """(status, JSON body). HTTP errors are answers; no answer raises ShelfUnreachable.
+    An iterator body is streamed; its caller must set Content-Length."""
+    import urllib.error
+    import urllib.request
+
+    global _SHELF_OPENER
+    if _SHELF_OPENER is None:
+        _SHELF_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+    try:
+        with _SHELF_OPENER.open(req, timeout=timeout) as resp:
+            status, raw = resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, exc.read()
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as exc:
+        raise ShelfUnreachable(f"the shelf at {url.split('/api/')[0]} did not answer: {exc}") from exc
+    try:
+        data = json.loads(raw or b"{}")
+    except json.JSONDecodeError:
+        data = {"error": _printable(raw.decode("utf-8", "replace"))[:300]}
+    return status, data if isinstance(data, dict) else {"value": data}
+
+
+def shelf_current(shelf: str, bundle_id: str, timeout: float = 5) -> dict | None:
+    """The shelf's current build for `bundle_id`, or None (none, or no answer)."""
+    from urllib.parse import urlencode
+
+    try:
+        status, data = _shelf_request(
+            "GET", f"{shelf}/api/builds?{urlencode({'bundle': bundle_id})}", timeout=timeout
+        )
+    except ShelfUnreachable:
+        return None
+    if status != 200:
+        return None
+    return next((b for b in data.get("builds") or [] if b.get("current")), None)
+
+
+MULTIPART_CHUNK = 1024 * 1024
+
+
+def _multipart(
+    fields: dict[str, str], file_field: str, file_path: Path
+) -> tuple[Callable[[], Iterator[bytes]], int, str]:
+    """A streamed multipart body: (a function returning a fresh chunk iterator, its exact
+    length, its Content-Type). The file is read in 1 MiB chunks, never whole; each retry
+    calls the function again to start a new pass over the file."""
+    boundary = f"airship-{os.urandom(12).hex()}"
+    head = b"".join(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+        + value.encode("utf-8") + b"\r\n"
+        for name, value in fields.items()
+    ) + (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{file_field}"; '
+        f'filename="app.ipa"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode()
+    )
+    tail = f"\r\n--{boundary}--\r\n".encode()
+    size = file_path.stat().st_size
+
+    def chunks() -> Iterator[bytes]:
+        yield head
+        with file_path.open("rb") as f:
+            while block := f.read(MULTIPART_CHUNK):
+                yield block
+        yield tail
+
+    return chunks, len(head) + size + len(tail), f"multipart/form-data; boundary={boundary}"
+
+
+_SHA_RE = re.compile(r"[0-9a-fA-F]{7,40}")
+
+
+def default_notes(repo: str, commit: str, base_commit: str | None) -> str | None:
+    """`git log --format='- %s'` from the shelf's current commit for this bundle to
+    `commit`, at most NOTES_MAX_LINES lines. With no usable base, the last few commits.
+    Both commits must be hex object names (the base comes from the shelf), and
+    --end-of-options keeps either from ever being read as a git option."""
+    if not _SHA_RE.fullmatch(commit):
+        return None
+    if base_commit and not _SHA_RE.fullmatch(base_commit):
+        base_commit = None
+    if base_commit and base_commit == commit:
+        return None
+    if base_commit and _git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options",
+                            f"{base_commit}^{{commit}}"):
+        out = _git(repo, "log", f"-n{NOTES_MAX_LINES}", "--format=- %s", "--end-of-options",
+                   f"{base_commit}..{commit}")
+    else:
+        out = _git(repo, "log", f"-n{FIRST_DROP_NOTES}", "--format=- %s", "--end-of-options", commit)
+    return out
+
+
+def _print_build(build: dict, created: bool) -> None:
+    name, version, number = (_printable(str(build.get(k, ""))) for k in ("name", "version", "build"))
+    if build.get("superseded"):
+        head = f"{name} {version} ({number}) is stored, but the shelf already has a newer build"
+    elif created:
+        head = f"{name} {version} ({number}) is on the shelf"
+    else:
+        head = f"{name} {version} ({number}) was already on the shelf (same IPA)"
+    ok(head)
+    print(f"  {_paint('36', str(build.get('urls', {}).get('page', '')))}")
+    state = "superseded" if build.get("superseded") else build.get("progress", "")
+    push = build.get("push")
+    print(f"  State: {state}" + (f" · push {push}" if push else ""))
+    notes = (build.get("notes") or "").strip()
+    if notes:
+        print("  Notes:")
+        for line in notes.splitlines():
+            print(f"    {_printable(line)}")
+
+
+def wait_opened(shelf: str, build_id: int, timeout: float) -> tuple[str, dict | None]:
+    """Long-poll the shelf until the build is opened or superseded, or `timeout`
+    seconds pass. Re-polls across shelf restarts, dropped connections and 5xx answers;
+    each poll's server-side timeout is at most the time left, so this deadline is the
+    longer one. A 4xx (404: the build is gone) cannot get better by waiting, so it
+    returns ("refused", {"status": …, "error": …}) at once."""
+    deadline = time.monotonic() + timeout
+    last: dict | None = None
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.05:
+            return "timeout", last
+        server_timeout = round(min(remaining, 60.0), 2)
+        try:
+            status, data = _shelf_request(
+                "GET",
+                f"{shelf}/api/builds/{build_id}/wait?for=opened&timeout={server_timeout}",
+                timeout=server_timeout + 15,
+            )
+        except ShelfUnreachable:
+            time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+            continue
+        if 400 <= status < 500 and status not in (408, 429):
+            return "refused", {"status": status, "error": str(data.get("error") or "")}
+        if status != 200:
+            time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+            continue
+        last = data.get("build") or last
+        if data.get("result") in ("opened", "superseded"):
+            return data["result"], last
+        # "timeout" from the server: poll again until this deadline passes.
+
+
+def cmd_drop(args: argparse.Namespace) -> int:
+    ipa = Path(args.ipa)
+    meta = read_ipa_metadata(ipa)
+    shelf = args.shelf.rstrip("/")
+    warn_on_signing(ipa, meta["embedded_profile"])
+    if not _BUILD_RE.fullmatch(meta["version"]):
+        warn(f"CFBundleVersion {meta['version']!r} is not a dotted-integer build number; "
+             f"the shelf will refuse it. {STAMP_HINT}")
+
+    if args.commit is not None and not _SHA_RE.fullmatch(args.commit):
+        fail(f"--commit must be a commit id (7 to 40 hex digits), not {_printable(args.commit)!r}.")
+        return EXIT_USAGE
+    repo = args.repo or _git(ipa.resolve().parent, "rev-parse", "--show-toplevel")
+    commit = args.commit or (_git(repo, "rev-parse", "HEAD") if repo else None)
+    branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD") if repo else None
+    notes = args.notes
+    if notes is None and repo and commit:
+        current = shelf_current(shelf, meta["bundle_id"])
+        base = current.get("commit") if current and current.get("repo") in (None, repo) else None
+        notes = default_notes(repo, commit, base)
+
+    fields = {k: v for k, v in {
+        "repo": str(Path(repo).resolve()) if repo else None,
+        "commit": commit, "branch": branch if branch != "HEAD" else None, "notes": notes,
+    }.items() if v}
+    body, length, ctype = _multipart(fields, "ipa", ipa)
+    status, data = 0, {}
+    # A lost reply is safe to retry: the shelf answers a known sha256 with the same build (R3).
+    for attempt in range(3):
+        try:
+            status, data = _shelf_request(
+                "POST", f"{shelf}/api/builds", body=body(),
+                headers={"Content-Type": ctype, "Content-Length": str(length)}, timeout=120,
+            )
+            break
+        except ShelfUnreachable as exc:
+            if attempt == 2:
+                fail(f"{exc}")
+                print("  Is the shelf running? "
+                      "`launchctl print gui/$(id -u)/com.treycausey.airship-shelf`", file=sys.stderr)
+                return EXIT_UNREACHABLE
+            time.sleep(1 + attempt)
+    # Exit 5 means no answer at all. Any answer that is not a stored build is a refusal
+    # (400/409/413/422 by policy, or a guard's 403/421, or a server error): exit 6 with
+    # the shelf's own message.
+    if status not in (200, 201) or "build" not in data:
+        reason = _printable(str(data.get("error") or data))[:300]
+        fail(f"The shelf refused the build (HTTP {status}): {reason}")
+        return EXIT_REFUSED
+    build = data["build"]
+    if not args.json:
+        _print_build(build, bool(data.get("created")))
+
+    code = EXIT_OK
+    if build.get("superseded"):
+        if not args.json:
+            print("  A newer build of this app is already current, so this one gets no push "
+                  "and will not be installed from the shelf.")
+        code = EXIT_SUPERSEDED
+    elif args.wait == "opened":
+        if not args.json:
+            print(f"  Waiting up to {int(args.timeout)}s for the app to open on the phone…")
+        result, latest = wait_opened(shelf, int(build["id"]), args.timeout)
+        if result == "refused":
+            info = latest or {}
+            fail(f"Stopped waiting: the shelf answered HTTP {info.get('status')} for build "
+                 f"{build.get('id')}: {_printable(str(info.get('error', '')))[:300]}")
+            if args.json:
+                print(json.dumps(build, indent=2))
+            return EXIT_REFUSED
+        build = latest or build
+        if result == "opened":
+            if not args.json:
+                ok(f"Opened on the phone: {_printable(str(build.get('name', '')))} "
+                   f"({_printable(str(build.get('build', '')))}).")
+        elif result == "superseded":
+            if not args.json:
+                warn("A newer build was dropped before this one was opened.")
+            code = EXIT_SUPERSEDED
+        else:
+            if not args.json:
+                warn(f"Not opened within {int(args.timeout)}s.")
+            code = EXIT_TIMEOUT
+    if args.json:
+        print(json.dumps(build, indent=2))
+    return code
+
+
+def wait_for_file(path: Path, timeout: float) -> bool:
+    """True once `path` exists, False after `timeout` seconds. Sleeps on a kqueue
+    watch of the parent directory (woken by the rename that creates the file), with
+    a 30 s backstop; falls back to a 1 s poll where kqueue is unavailable."""
+    import select
+
+    deadline = time.monotonic() + timeout
+    if path.exists():
+        return True
+    try:
+        kq = select.kqueue()
+        fd = os.open(path.parent, os.O_RDONLY)
+    except (AttributeError, OSError):
+        return _wait_until(path.exists, timeout, interval=1.0)
+    try:
+        ev = select.kevent(
+            fd, filter=select.KQ_FILTER_VNODE,
+            flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR, fflags=select.KQ_NOTE_WRITE,
+        )
+        while True:
+            if path.exists():
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            kq.control([ev], 1, min(remaining, 30.0))
+    finally:
+        os.close(fd)
+        kq.close()
+
+
+def archive_in_tmux(
+    container: Path, kind: str, scheme: str, configuration: str, timeout: float
+) -> Path:
+    """`xcodebuild archive` with the build number stamped from the commit count, run in
+    tmux session `main`: the login keychain (signing identities) is unlocked only there."""
+    import shlex
+
+    session = _env_override("AIRSHIP_TMUX_SESSION") or "main"
+    src = container.resolve().parent
+    count = _git(src, "rev-list", "--count", "HEAD")
+    if not count:
+        raise AirshipError(f"{src} is not in a git repo with commits; cannot stamp the build number.")
+    if shutil.which("tmux") is None:
+        raise AirshipError("`tmux` not found; archiving runs in tmux session `main`, where the keychain is unlocked.")
+    if subprocess.run(["tmux", "has-session", "-t", session], capture_output=True, check=False).returncode:
+        raise AirshipError(
+            f"tmux session `{session}` is not running. Signing needs the unlocked login keychain, "
+            "which only that session has; start it (`tmux new -d -s main`) from a logged-in terminal."
+        )
+    work = src / "tmp" / "airship-pack"
+    work.mkdir(parents=True, exist_ok=True)
+    stamp = f"{re.sub(r'[^A-Za-z0-9_-]', '_', scheme)}-{time.strftime('%Y%m%d-%H%M%S')}"
+    archive = work / f"{stamp}.xcarchive"
+    log = work / f"{stamp}.log"
+    status = work / f"{stamp}.status"
+    argv = [
+        "xcodebuild", "archive", f"-{kind}", str(container.resolve()), "-scheme", scheme,
+        "-configuration", configuration, "-destination", "generic/platform=iOS",
+        "-archivePath", str(archive), "-allowProvisioningUpdates",
+        f"CURRENT_PROJECT_VERSION={count}",
+    ]
+    q = shlex.quote
+    shell = (
+        f"cd {q(str(src))} && {' '.join(map(q, argv))} > {q(str(log))} 2>&1; "
+        f"echo $? > {q(str(status))}.tmp && mv {q(str(status))}.tmp {q(str(status))}"
+    )
+    subprocess.run(
+        ["tmux", "new-window", "-t", session, "-d", "-n", "airship-pack", shell],
+        check=True, capture_output=True,
+    )
+    print(f"  Archiving {scheme} (build {count}) in tmux `{session}`; log: {log}")
+    if not wait_for_file(status, timeout):
+        raise AirshipError(
+            f"xcodebuild did not finish within {int(timeout)}s; it may still be running in "
+            f"tmux `{session}` (window airship-pack). Log: {log}"
+        )
+    code = status.read_text().strip()
+    if code != "0":
+        tail = "\n".join(log.read_text(errors="replace").splitlines()[-25:]) if log.exists() else ""
+        raise AirshipError(f"xcodebuild archive failed (exit {code}). Log: {log}\n{tail}")
+    return archive
+
+
+def package_xcarchive(archive: Path, out: Path | None) -> Path:
+    """Products/Applications/<App>.app → Payload/<App>.app → zipped .ipa. `ditto`
+    keeps the bundle's symlinks (frameworks need them for their signature) and, with
+    --norsrc --noextattr, writes no __MACOSX/ or ._ entries, like Xcode's own export."""
+    apps = sorted((archive / "Products" / "Applications").glob("*.app"))
+    if len(apps) != 1:
+        raise AirshipError(
+            f"Expected one .app in {archive}/Products/Applications, found {len(apps)}. "
+            "Is this an iOS app archive?"
+        )
+    app = apps[0]
+    out = (out or archive.parent / f"{app.stem}.ipa").resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="airship-pack-") as td:
+        payload = Path(td) / "Payload"
+        payload.mkdir()
+        subprocess.run(["ditto", str(app), str(payload / app.name)], check=True, capture_output=True)
+        partial = Path(td) / "out.ipa"
+        subprocess.run(
+            ["ditto", "-c", "-k", "--norsrc", "--noextattr", "--keepParent", "Payload", str(partial)],
+            cwd=td, check=True, capture_output=True,
+        )
+        shutil.move(str(partial), str(out))
+    return out
+
+
+def cmd_pack(args: argparse.Namespace) -> int:
+    containers = [c for c in (args.project, args.workspace) if c]
+    if args.archive and containers or len(containers) > 1 or not (args.archive or containers):
+        fail("Give one of: an .xcarchive path, --project P.xcodeproj, or --workspace W.xcworkspace.")
+        return EXIT_USAGE
+    if containers and not args.scheme:
+        fail("--scheme is required with --project or --workspace.")
+        return EXIT_USAGE
+    if containers:
+        kind = "project" if args.project else "workspace"
+        archive = archive_in_tmux(Path(containers[0]), kind, args.scheme, args.configuration, args.timeout)
+    else:
+        archive = Path(args.archive)
+        if not archive.is_dir():
+            raise AirshipError(f"Not an .xcarchive directory: {archive}")
+    ipa = package_xcarchive(archive, Path(args.out) if args.out else None)
+    meta = read_ipa_metadata(ipa)
+    warn_on_signing(ipa, meta["embedded_profile"])
+    build = meta["version"]
+    if not _BUILD_RE.fullmatch(build):
+        warn(f"CFBundleVersion {build!r} is not a dotted-integer build number; "
+             f"the shelf will refuse it. {STAMP_HINT}")
+    else:
+        current = shelf_current(args.shelf.rstrip("/"), meta["bundle_id"], timeout=2)
+        if current and str(current.get("build")) == build:
+            warn(f"Build {build} of {meta['bundle_id']} is already the shelf's current build: "
+                 f"a stale stamp? A different IPA with this number will be refused. {STAMP_HINT}")
+    ok(f"{_printable(meta['title'])} ({_printable(build)}) packed")
+    print(ipa)
+    return EXIT_OK
+
+
+def subcommand_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="airship", description="airship shelf commands")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    raw = argparse.RawDescriptionHelpFormatter
+
+    d = sub.add_parser(
+        "drop", help="Put an .ipa on the shelf", formatter_class=raw,
+        description=(
+            "Put a signed .ipa on the shelf: one card on the phone, one push.\n\n"
+            "examples:\n"
+            "  airship drop build/App.ipa\n"
+            "  airship drop App.ipa --notes \"- Fixed sync on launch\"\n"
+            "  airship drop App.ipa --wait opened --timeout 900   # exit 0 once the app opens"
+        ),
+        epilog=(
+            "exit codes: 0 ok (or opened), 2 usage, 3 --wait timed out, 4 superseded by a\n"
+            "newer build, 5 shelf unreachable, 6 refused by the shelf (message shown)."
+        ),
+    )
+    d.add_argument("ipa", help="Path to the signed .ipa")
+    d.add_argument("--repo", help="Git repo the build came from (default: the IPA's repo)")
+    d.add_argument("--commit", help="Commit the build came from (default: the repo's HEAD)")
+    d.add_argument("--notes", help="What changed (default: git log since the shelf's current build)")
+    d.add_argument("--wait", choices=["opened"], help="Wait until the app opens on the phone")
+    d.add_argument("--timeout", type=float, default=600, help="Seconds for --wait (default 600)")
+    d.add_argument("--json", action="store_true", help="Print the final build record as JSON")
+    d.add_argument("--shelf", default=_env_override("AIRSHIP_SHELF") or DEFAULT_SHELF,
+                   help=f"Shelf URL (default {DEFAULT_SHELF}, or $AIRSHIP_SHELF)")
+
+    p = sub.add_parser(
+        "pack", help="Make an .ipa from an .xcarchive (or archive first)", formatter_class=raw,
+        description=(
+            "Make a signed .ipa from an .xcarchive, or archive a project first.\n\n"
+            "examples:\n"
+            "  airship pack build/App.xcarchive                    # writes build/App.ipa\n"
+            "  airship pack App.xcarchive --out tmp/App.ipa\n"
+            "  airship pack --project App.xcodeproj --scheme App   # archives in tmux `main`"
+        ),
+    )
+    p.add_argument("archive", nargs="?", help="Path to the .xcarchive")
+    p.add_argument("--out", help="Output .ipa (default: <App>.ipa next to the archive)")
+    p.add_argument("--project", help="Archive this .xcodeproj first")
+    p.add_argument("--workspace", help="Archive this .xcworkspace first")
+    p.add_argument("--scheme", help="Scheme to archive")
+    p.add_argument("--configuration", default="Release")
+    p.add_argument("--timeout", type=float, default=1800, help="Seconds to wait for xcodebuild")
+    p.add_argument("--shelf", default=_env_override("AIRSHIP_SHELF") or DEFAULT_SHELF)
+
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:  # argparse: 2 for usage errors, 0 for --help
+        return int(exc.code or 0)
+    try:
+        return cmd_drop(args) if args.cmd == "drop" else cmd_pack(args)
+    except KeyboardInterrupt:
+        print("\n  Stopping.")
+        return 130
+    except ShelfUnreachable as exc:
+        fail(str(exc))
+        return EXIT_UNREACHABLE
+    except (AirshipError, subprocess.CalledProcessError) as exc:
+        detail = exc.stderr.decode(errors="replace").strip() if isinstance(
+            exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
+        fail(detail)
+        return EXIT_USAGE
+
+
 def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(line_buffering=True)  # banner must show through pipes/tee
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in ("pack", "drop"):
+        return subcommand_main(argv)
     parser = argparse.ArgumentParser(
         description="Install an iOS .ipa onto your iPhone over the air via Tailscale."
     )

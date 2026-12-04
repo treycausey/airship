@@ -1,0 +1,17 @@
+{
+  "label": "com.treycausey.airship-shelf",
+  "checks": ["bun run typecheck", "bun run test"],
+  "checkTimeoutS": 900,
+  "healthUrls": ["http://127.0.0.1:4193/healthz"],
+  "pollTimeoutS": 30,
+  "service": {
+    "argv": ["~/.bun/bin/bun", "run", "src/main.ts"],
+    "varlock": true,
+    "env": {
+      "SHELF_PORT": "4193",
+      "SHELF_PUBLIC_PORT": "4194"
+    },
+    "keepAlive": true,
+    "throttleInterval": 10
+  }
+}
