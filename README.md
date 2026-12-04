@@ -239,7 +239,7 @@ Settings (environment, all optional):
 | `SHELF_SELF_IPS` | from `tailscale ip` | This Mac's tailnet IPs; its own fetches never count as downloads |
 | `SHELF_NO_TAILSCALE` | unset | Skip the tailscale lookups (tests) |
 | `PUSHOVER_TOKEN`, `PUSHOVER_USER` | from the vault | Push keys; with neither, pushes are skipped |
-| `PUSHOVER_BASE_URL` | Pushover | A Pushover-compatible server such as Squillo |
+| `PUSHOVER_BASE_URL` | Pushover | A Pushover-compatible server such as Squillo. Set it in `shelf/.env.local` (not a secret) when the token belongs to Squillo: without it the shelf sends to api.pushover.net, which answers 400 for a Squillo token and the push ends `dead` |
 | `SHELF_PUSH_TRIES` | `2` | Sends per build after definite failures |
 | `SHELF_PUSH_TIMEOUT_MS` | `15000` | One send's timeout |
 | `SHELF_PUSH_DELAY_MS` | `3000` | Wait before the first send |
