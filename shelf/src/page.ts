@@ -183,7 +183,6 @@ header{display:flex;align-items:baseline;justify-content:space-between;margin:4p
 header h1{font-size:22px;font-weight:600;letter-spacing:-.01em;margin:0}
 header .live{font-size:13px;color:var(--sage)}
 header .live.off{color:var(--signal)}
-.hint{font-size:14px;color:var(--sage);border:1px solid var(--edge);border-radius:12px;padding:10px 12px;margin:0 0 18px}
 main{display:grid;gap:calc(22px + var(--gap-extra,0px))}
 /* Every main plane is the full column width; the under-planes are the plane's size, shifted
    down-right into the bottom padding and the page gutter, so a stack never narrows its card. */
@@ -356,7 +355,7 @@ stamp();setInterval(stamp,6e4);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})})();
 `;
 
-export const renderPage = (cards: Card[], opts: { safariHint: boolean; nowMs?: number }): string => `<!doctype html>
+export const renderPage = (cards: Card[], opts: { nowMs?: number } = {}): string => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -374,7 +373,6 @@ export const renderPage = (cards: Card[], opts: { safariHint: boolean; nowMs?: n
 <body>
 <div class="wrap">
 <header><h1>Shelf</h1><span id="live" class="live">${cards.length} app${cards.length === 1 ? "" : "s"}</span></header>
-${opts.safariHint ? '<p class="hint">Install links open only in Safari on the iPhone. Open this page there, or add it to the Home Screen from Safari.</p>' : ""}
 <main>
 ${renderCards(cards, opts.nowMs)}
 </main>
@@ -382,9 +380,3 @@ ${renderCards(cards, opts.nowMs)}
 <script>${SCRIPT}</script>
 </body>
 </html>`;
-
-/** Mobile Safari on an iPhone or iPad (not Chrome, Firefox or an in-app browser). */
-export const isMobileSafari = (ua: string): boolean =>
-  /iPhone|iPad|iPod/.test(ua) &&
-  /Version\/[\d.]+.*Safari\//.test(ua) &&
-  !/CriOS|FxiOS|EdgiOS|OPiOS|GSA\/|FBAN|Instagram/.test(ua);

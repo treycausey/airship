@@ -16,7 +16,7 @@ airship grows from a one-shot installer into a **shelf**: one page on Trey's pho
 - [TestFlight overview](https://developer.apple.com/testflight/). Take: builds arrive automatically for internal testers; the invite carries a description of the build. Leave: the TestFlight app and email invites.
 - [TestFlight in App Store Connect](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview). Take: builds expire (90 days there; here, when the profile expires), and feedback comes from inside the app. Leave: the account and review machinery.
 - [Diawi](https://www.diawi.com/). Take: one link per build, with an optional comment shown on the install page, which here becomes "what changed". Leave: upload-to-a-stranger hosting.
-- airship's own install page (`build_index_html` in `airship.py`). Take: Safari-only guidance and the service-worker kill switch. Leave: the placeholder icon and the dead link 45 s after a download.
+- airship's own install page (`build_index_html` in `airship.py`). Take: the service-worker kill switch. (Its old Safari-only guidance was wrong: install links work in iOS Chrome.) Leave: the placeholder icon and the dead link 45 s after a download.
 - The paper-cut candidate in the `taste` skill (stacked planes, soft shadows, slow parallax).
 
 ## Ambition

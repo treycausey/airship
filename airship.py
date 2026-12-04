@@ -1248,7 +1248,7 @@ def _print_handoff(meta: dict[str, str], base_url: str, port: int) -> None:
     print()
     print(f"  \033[1m{title}\033[0m  {bundle_id}  v{version}")
     print()
-    print("  Open this on your iPhone (Safari), then tap Install:")
+    print("  Open this on your iPhone, then tap Install:")
     print(f"  \033[36m{landing}\033[0m")
     print()
     segno.make(landing, error="m").terminal(compact=True)

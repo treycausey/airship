@@ -25,7 +25,7 @@ import { behindMain } from "./git.ts";
 import { IpaError, readIpa } from "./ipa.ts";
 import { MultipartError, receiveMultipart, type Upload } from "./multipart.ts";
 import { type Outbox, startOutbox } from "./outbox.ts";
-import { type Card, type CardState, isMobileSafari, renderCards, renderPage } from "./page.ts";
+import { type Card, type CardState, renderCards, renderPage } from "./page.ts";
 import { placeholderIconPng, webClipPng } from "./png.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
@@ -454,7 +454,7 @@ export const startShelf = (cfg: Config): Shelf => {
       if (url.searchParams.get("fragment") === "1") {
         return new Response(renderCards(list), { headers: { ...NO_STORE, "content-type": "text/html; charset=utf-8" } });
       }
-      const html = renderPage(list, { safariHint: !isMobileSafari(req.headers.get("user-agent") ?? "") });
+      const html = renderPage(list);
       return new Response(html, { headers: { ...NO_STORE, "content-type": "text/html; charset=utf-8" } });
     }
     if (path === "/apple-touch-icon.png" && get) {

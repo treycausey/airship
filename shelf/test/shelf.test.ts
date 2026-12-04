@@ -308,17 +308,17 @@ describe("page", () => {
     for (const bad of ["undefined", "NaN", ">null<", "Invalid Date"]) expect(html).not.toContain(bad);
     expect(html).not.toMatch(/<script[^>]+src=/);
     expect(html).toContain('rel="apple-touch-icon"');
-    expect(html).toContain("Install links open only in Safari");
     expect(html).toContain('id="com.test.r1"');
-    const iphone = await (
+    // Install links work in Chrome on iOS (Trey's browser): no browser warning on any user agent.
+    const chrome = await (
       await fetch(`${base}/`, {
         headers: {
           "user-agent":
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1",
         },
       })
     ).text();
-    expect(iphone).not.toContain("Install links open only in Safari");
+    expect(chrome).not.toMatch(/only in Safari|open this page in Safari/i);
     const clip = await fetch(`${base}/apple-touch-icon.png`);
     expect(clip.headers.get("content-type")).toBe("image/png");
     expect((await fetch(`${base}/sw.js`)).status).toBe(404);

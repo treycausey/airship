@@ -6,7 +6,7 @@ shared WiFi. Both devices just need to be on the same Tailscale tailnet.
 airship reads the app's metadata out of the `.ipa`, generates Apple's
 over-the-air install manifest, serves it over Tailscale (which provides a
 real HTTPS cert that iOS trusts), and prints a URL + QR code. You open the link
-in Safari on the phone and tap **Install**. That single tap is the only manual
+on the phone (Safari or Chrome) and tap **Install**. That single tap is the only manual
 step — it is inherent to Apple's OTA mechanism.
 
 airship is build-agnostic: point it at any `.ipa` (Tauri, Xcode, Expo, …). It
@@ -53,7 +53,7 @@ You'll see something like:
 ```
   YourApp  com.you.yourapp  v1.4.2
 
-  Open this on your iPhone (Safari), then tap Install:
+  Open this on your iPhone, then tap Install:
   https://your-mac.tailXXXXXX.ts.net/
 
   [ QR code ]
@@ -65,7 +65,7 @@ You'll see something like:
   Serving — exits by itself once the phone has downloaded the app and 45s pass (or press Ctrl-C).
 ```
 
-On the iPhone: scan the QR (or open the URL) in **Safari**, tap **Install**, and
+On the iPhone: scan the QR (or open the URL) in Safari or Chrome, tap **Install**, and
 confirm. Once the phone has downloaded the IPA, airship prints a confirmation
 and exits on its own after 45 quiet seconds — no need to come back to the
 terminal. Ctrl-C works anytime; `--stay` keeps it serving indefinitely.
@@ -74,9 +74,6 @@ To stop a **backgrounded** airship (no TTY), use `pkill -INT -f airship.py`.
 Not `pkill -TERM`: that also signals uv's wrapper process, and uv kills
 airship before its cleanup finishes, leaving the staging dir under `$TMPDIR`
 until the next run sweeps it.
-
-> Use Safari specifically — `itms-services://` install links do not work in
-> Chrome or other iOS browsers.
 
 ### Push notification (optional)
 
@@ -102,9 +99,8 @@ kit's notifier, which airship fetches only at this point, with
 install itself never needs it: if the fetch fails (a cold cache with no SSH),
 airship prints `Push notification failed …` and keeps serving. With no
 `.env.local`, airship prints `Push notification: off` and continues. If a
-send fails, airship prints a warning and keeps serving. Install links work
-only in Safari: if the link opens in another browser view and **Install**
-does nothing, open the same page in Safari.
+send fails, airship prints a warning and keeps serving. The push opens the
+page in whatever browser the phone uses; Install works from Safari and Chrome.
 
 ### If the phone shows a different app at that URL
 
@@ -313,7 +309,7 @@ Funnel), and the local HTTP server binds `127.0.0.1` only.
 - **Connection refused / cert errors** — HTTPS certs aren't enabled for your
   tailnet, or the iPhone isn't on the tailnet. Check the Tailscale app on the
   phone.
-- **Install link does nothing** — you opened it in a browser other than Safari.
+- **Install link does nothing** — try the same page in Safari; Chrome works on Trey's iPhone, other in-app browser views may not.
 
 ## Development
 

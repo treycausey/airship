@@ -6,7 +6,7 @@ The shelf keeps per-build state that later code reads (receipts, waiters, "behin
 
 - **Agent (CLI `airship drop`)**: `POST /api/builds` with the IPA, commit, repo, and notes. It may retry after a lost reply. It may then long-poll `GET /api/builds/:id/wait?for=opened&timeout=S`.
 - **Shelf (Bun service)**: stores builds in SQLite; serves `/`, `/b/:id/manifest.plist`, `/b/:id/app.ipa`, and `/api/*`; sends one push per build.
-- **Phone (Safari + iOS installer)**: fetches the manifest, then the IPA (it may stop partway and retry).
+- **Phone (browser + iOS installer)**: fetches the manifest, then the IPA (it may stop partway and retry).
 - **App (TreyShelf in the installed app)**: on launch, if `(bundle, build)` differs from the last acknowledged receipt, it `POST /api/receipts {bundle, build, version, device}` and retries with backoff until it gets a 2xx. It then shows the build note once.
 
 ## Per-build states
