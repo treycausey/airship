@@ -11,3 +11,6 @@ tmp/
 .venv/
 shelf/node_modules/
 shelf/tmp/
+
+# Atrium registration holds the tailnet hostname; this repo is public
+atrium.app.json
